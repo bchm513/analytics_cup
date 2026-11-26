@@ -180,7 +180,9 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
 | 3 | Three groups (SkillCorner only, both, ours only) measured with the same tracking features; effect sizes |
 | 4 | Space created by each group, with every SkillCorner run scored on its own window by the same model |
 | 5 | Two depth-3 decision trees: what makes a movement create space, and what separates our space creators from SkillCorner's runs |
-| 6 | Headline numbers in `data/outputs/run_comparison/claims.md`, tables as CSVs, figures in `figures/run_comparison/` |
+| 3.1–3.2 | Plain-language movement types for every group, and whether untagged movements are pieces of SkillCorner runs |
+| 4 | Space created against a noise floor: random windows (and players standing still) scored by the same model |
+| 6–7 | Top untagged examples to check in the dashboard, and the full write-up in `data/outputs/run_comparison/report.md` (tables as CSVs, figures in `figures/run_comparison/`) |
 
 ---
 
@@ -197,18 +199,21 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
   and regenerates `core.py`; no rescore). Without it, the dashboard draws the raw space opened instead.
 - **Contours, not heat maps.** Every space layer is drawn as contour lines: usable space for teammates, prime
   space, designed space, a clicked attacker's "where I get first" area, and who controls the pitch (red lines where
-  the attack controls it, blue where the defence does). A pulled defender is shown by a circle at his expected spot,
-  inside the space his movement opened (no arrow). A legend under the pitch explains whatever is switched on. *Contour line strength* in the Layers panel thins or
-  strengthens all of them; *Light fill under the contours* adds a faint fill.
+  the attack controls it, blue where the defence does). A pulled defender is shown by a circle where he would have been without the movement (his
+  expected spot), joined to where he is by a faint line. A legend under the pitch explains whatever is switched on. *Contour line strength* in the Layers panel thins or
+  strengthens all of them; *Shade the space inside the contours* (on by default) tints the space so it stands out from
+  the pitch, deeper where the lines are dense. Pitch control stays as lines only.
 - **Layers:** who controls the pitch, space opened for teammates, where teammates should go (best suggestion; toggle to
-  show all), where pulled defenders should be (circles at their expected spots), lines from movers to the defenders they pull,
+  show all), where pulled defenders would have been (circles at their expected spots), lines from movers to the defenders they pull,
   prime space, designed space, vacated-spot cover, every defender's expected spot. Separate toggles for attacking
   players, defending players, ball and movement paths.
 - **Click a player:** attackers show where they can get before the quickest defender; defenders show how far they are
-  from their expected spot. Click again to clear.
+  from where they would have been. Click again to clear.
 - The table under the pitch shows who should go where at the current frame.
+- **Opening a play** starts at the beginning of its window (before the movement), and the list opens filtered to
+  movements matched to a SkillCorner run; clear the Verify box to see everything.
 - **Verify against known examples.** The dropdown under the filters lists only movements with an outside check:
-  matched to a SkillCorner run, SkillCorner "dangerous", SkillCorner pushed/broke the line, next pass reached (or
+  matched to a SkillCorner run, not a SkillCorner run (biggest space first), SkillCorner "dangerous", SkillCorner pushed/broke the line, next pass reached (or
   missed) the predicted runner, predicted runner was a SkillCorner passing option, in the blind review, or the blind
   review disagreed with the model. While verifying, the other filters are ignored. The *Check* column tags each row
   (SK, ★ dangerous, L line, ✓/✗ next pass, R reviewed), *This play* lists the checks, and two *Verify* layers draw
@@ -258,7 +263,9 @@ From here on, changes to run detection and space creation are judged against the
 1. **Change one thing** in `space_creation.ipynb` (a threshold in Section 1, a rule in Sections 7–8) and give it a new
    `PIPELINE_VERSION` (`"v7"`, `"v8"`, ...). The version keeps each attempt's results and scorecard separate, so
    nothing is overwritten and you can go back.
-2. **Rescore:** run the definitions notebook (a new version rescores on its own), then `python scripts\extract_core.py`.
+2. **Rescore:** run the definitions notebook (a new version rescores on its own), then **always**
+   `python scripts\extract_core.py`. Everything else (dashboard, analysis notebooks, their caches) reads settings
+   from `core.py`; skipping this step mixes new movements with old settings and old caches.
 3. **Validate:** run the analysis notebook. A new version builds its own validation cache
    (`validation_pass_<version>.pkl`) and writes `validation_scorecard_<version>.csv`.
 4. **Compare** the scorecards side by side:
@@ -294,6 +301,7 @@ matches.
 | `compiled using NumPy 1.x cannot be run in NumPy 2.x` / `numpy.core.multiarray failed to import` | Pip upgraded numpy in Anaconda. Close all Python programs, then `pip uninstall -y numpy` and `conda install --force-reinstall numpy matplotlib`. If conda fails: `pip install "numpy<2" --force-reinstall --no-deps` |
 | `ModuleNotFoundError` (dash, plotly) | `pip install dash plotly` in the environment you run with (nothing else) |
 | Dashboard list is empty | Pick a match that was scored; untick "Pulled a defender"; read the count line under the list |
+| `WARNING: core.py says PIPELINE_VERSION = ...` | `core.py` is older than your results: `python scripts\extract_core.py`, then restart the notebook kernel or dashboard. Rerun anything that ran in the meantime (caches are named by version, so stale settings reuse the wrong cache) |
 | Dashboard shows old behaviour | `python scripts\extract_core.py`, restart, hard-refresh the browser (Ctrl+F5) |
 | A notebook can't find the data | Run it from `notebooks/` (nbconvert does this automatically) |
 | Tracking files ~130 bytes | Git LFS pointers: `git lfs pull` in `data/opendata` |

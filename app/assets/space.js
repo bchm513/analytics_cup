@@ -36,8 +36,9 @@ function contour(arr, g, rgb, lv, alpha, fill, width) {
              contours: {start: lv[0], end: 1, size: lv[1], coloring: fill ? "fill" : "lines", showlabels: false},
              showscale: false, hoverinfo: "skip", line: {smoothing: 1.1, width: width || 1.5}};
   if (fill) {
-    t.colorscale = [[0, `rgba(${rgb},0)`], [lv[0], `rgba(${rgb},0)`], [Math.min(lv[0] + 0.01, 1), `rgba(${rgb},${0.08 * alpha})`],
-                    [1, `rgba(${rgb},${0.42 * alpha})`]];
+    // faint tint inside the outermost line, a little stronger where the lines are dense
+    t.colorscale = [[0, `rgba(${rgb},0)`], [lv[0], `rgba(${rgb},0)`], [Math.min(lv[0] + 0.01, 1), `rgba(${rgb},${0.07 * alpha})`],
+                    [1, `rgba(${rgb},${0.3 * alpha})`]];
     t.line.color = `rgba(${rgb},${alpha})`;
   } else {
     t.colorscale = [[0, `rgba(${rgb},${0.3 * alpha})`], [1, `rgba(${rgb},${alpha})`]];
@@ -122,14 +123,16 @@ function swContour(rgb) {
 }
 function swSvg(inner) { return `<svg width="26" height="16" viewBox="0 0 26 16">${inner}</svg>`; }
 const LEGEND = [
-  ["created", () => swContour(C.created), "<b>Space opened for teammates</b>: each line is a level; the more lines, the more space the movement opened"],
+  ["created", () => swContour(C.created), "<b>Usable space</b>: space the movement opened that a teammate can get to first; " +
+   "each line is a level and the shading deepens where they are dense; the star marks the best spot for the teammate who gains most. Fainter lines: space opened that nobody can reach in time"],
   ["prime", () => swContour(C.prime), "<b>Prime space</b>: space that was both designed and actually open"],
   ["designed", () => swContour(C.designed), "<b>Designed space</b>: what the attack's shape opens, ignoring defenders"],
   ["pc", () => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(200,57,78,0.8)" stroke-width="1.4"/>` +
                      `<path d="M13 8 Q18 14 24 4" fill="none" stroke="rgba(43,106,148,0.8)" stroke-width="1.4"/>`),
    "<b>Who controls the pitch</b>: red lines where the attack controls it, blue where the defence does"],
-  ["drag", () => swSvg(`<circle cx="13" cy="8" r="5.5" fill="none" stroke="${C.def}" stroke-width="2"/>`),
-   "<b>Where a pulled defender should be</b>: his expected spot; the space around it is the contour"],
+  ["drag", () => swSvg(`<line x1="8" y1="8" x2="25" y2="8" stroke="rgba(43,106,148,0.35)" stroke-width="1.5"/>` +
+                       `<circle cx="7" cy="8" r="5" fill="none" stroke="${C.def}" stroke-width="2"/>`),
+   "<b>Where a pulled defender would have been</b> without the movement, with a faint line to where he is"],
   ["links", () => swSvg(`<line x1="2" y1="12" x2="24" y2="4" stroke="rgba(200,57,78,0.6)" stroke-width="1.5" stroke-dasharray="2 2"/>`),
    "<b>Mover to the defender he pulls</b>"],
   ["bens", () => swSvg(`<line x1="2" y1="12" x2="17" y2="6" stroke="${C.ben}" stroke-width="2" stroke-dasharray="4 2"/>` +
@@ -174,9 +177,18 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const traces = [], anns = [], shapes = pitchShapes();
 
       const A = alpha == null ? 0.7 : alpha, F = (fill || []).includes("fill");
-      if (L.has("pc") && f.pc) traces.push(...controlContours(f.pc, g, A, F));
+      if (L.has("pc") && f.pc) traces.push(...controlContours(f.pc, g, A, false));   // lines only: a fill tints the whole pitch
       if (L.has("designed") && f.designed) traces.push(contour(f.designed, g, C.designed, [0.1, 0.15], A, F));
-      if (L.has("created") && f.created) traces.push(contour(f.created, g, C.created, [0.08, 0.14], A, F, 1.8));
+      if (L.has("created")) {
+        // with usable space available: strong lines = space a teammate can use, faint = opened but nobody gets there
+        if (data.has_usable === undefined) data.has_usable = data.frames.some(fr => fr.usable);
+        if (data.has_usable) {
+          if (f.created) traces.push(contour(f.created, g, C.created, [0.08, 0.14], 0.45 * A, F, 1));
+          if (f.usable) traces.push(contour(f.usable, g, C.created, [0.08, 0.14], A, F, 2));
+        } else if (f.created) {
+          traces.push(contour(f.created, g, C.created, [0.08, 0.14], A, F, 1.8));
+        }
+      }
       if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
       if (sel && reach && reach.pid === sel && reach.frames && reach.frames[k]) {
         traces.push(contour(reach.frames[k], g, C.reach, [0.1, 0.2], A, F));
@@ -216,9 +228,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         for (const d of f.drag) {
           const who = data.names[d[4]] || "This defender";
           const by = d[5] && data.names[d[5]] ? ` (pulled by ${data.names[d[5]]})` : "";
+          // faint solid line from where he would have been to where he is
+          traces.push({type: "scatter", mode: "lines", x: [d[0], d[2]], y: [d[1], d[3]], hoverinfo: "skip",
+                       line: {color: "rgba(43,106,148,0.35)", width: 1.5}});
           traces.push({type: "scatter", mode: "markers", x: [d[0]], y: [d[1]], hoverinfo: "text",
                        customdata: [d[4]],
-                       hovertext: `${who}, ${data.roles[d[4]] || ""}: where he should have been${by}`,
+                       hovertext: `${who}, ${data.roles[d[4]] || ""}: where he would have been${by}`,
                        marker: {size: 13, color: "rgba(0,0,0,0)", line: {color: C.def, width: 2.2}}});
         }
       }
@@ -330,7 +345,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const trig = (window.dash_clientside.callback_context.triggered[0] || {}).prop_id || "";
       if (!data) return 0;
       value = value || 0;
-      if (trig.startsWith("playdata")) return data.start || 0;
+      if (trig.startsWith("playdata")) return 0;           // open each play at the start of its window
       if (trig.startsWith("tick")) return value >= max ? 0 : value + 1;
       if (trig.startsWith("back")) return Math.max(0, value - 1);
       if (trig.startsWith("fwd")) return Math.min(max, value + 1);

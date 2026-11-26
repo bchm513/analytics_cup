@@ -42,6 +42,24 @@ def _attacking_half(runs: pd.DataFrame) -> pd.DataFrame:
     return runs
 
 
+def check_version(out: Path):
+    """Warn when core.py is older than the saved results: the definitions notebook was rerun with new settings but
+    scripts/extract_core.py wasn't, so anything reading core (dashboard, analysis notebooks) has stale settings."""
+    import re
+    import warnings
+    files = sorted(out.glob("results_*_*.pkl"), key=lambda f: f.stat().st_mtime)
+    if not files:
+        return
+    m = re.match(r"results_\d+_(.+)\.pkl$", files[-1].name)
+    newest = m.group(1) if m else None
+    if newest and newest != core.PIPELINE_VERSION:
+        msg = (f"core.py says PIPELINE_VERSION = {core.PIPELINE_VERSION!r}, but the newest saved results are "
+               f"{newest!r}. Run `python scripts/extract_core.py` so core.py matches the definitions notebook, then "
+               f"restart this kernel (or the dashboard).")
+        print("WARNING: " + msg)
+        warnings.warn(msg, stacklevel=3)
+
+
 def init(root, match_ids=None, verbose=True):
     root = Path(root).resolve()
     core.ROOT = root
@@ -74,6 +92,7 @@ def init(root, match_ids=None, verbose=True):
     core.ep = cached["ep"] if isinstance(cached, dict) else cached
 
     out = core.OUT_DIR
+    check_version(out)
     runs_path = out / "runs_enriched.pkl" if (out / "runs_enriched.pkl").exists() else out / "runs_full.pkl"
     with open(runs_path, "rb") as fh:
         core.RUNS = _attacking_half(_NotebookUnpickler(fh).load())

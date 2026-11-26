@@ -90,6 +90,8 @@ def verify_mask(key):
     col = lambda c: V[c] if c in V else pd.Series(np.nan, index=V.index)
     if key == "sk":
         return V.sk
+    if key == "not_sk":                           # off-ball movements SkillCorner doesn't tag
+        return (core.RUNS.kind == "off_ball").reindex(V.index, fill_value=False) & ~V.sk
     if key == "sk_dangerous":
         return V.sk_dangerous
     if key == "sk_line":
@@ -109,6 +111,7 @@ def verify_mask(key):
 
 
 VERIFY_OPTS = [("sk", "Matched to a SkillCorner run", False),
+               ("not_sk", "Not a SkillCorner run (most space first)", False),
                ("sk_dangerous", "SkillCorner: dangerous run", False),
                ("sk_line", "SkillCorner: pushed or broke the defensive line", False),
                ("hit", "Next pass reached the predicted runner", True),
@@ -267,7 +270,7 @@ def precompute_play(idx):
     s_sign = trk.direction.get((team, int(trk.period[a])), 1)
     path = (trk.pos[a:e + 1, j_run] * s_sign).round(2).tolist()
 
-    frames = []
+    frames, usable = [], {}
     for i in idxs:
         sc = ov["scenes"].get(i) or core.run_scene(c, run, i, with_created=True)
         live = a <= i and (cut is None or i <= cut)
@@ -293,6 +296,8 @@ def precompute_play(idx):
             gain = np.clip(sc["created"], 0, None) * c.value_grid
             if gain.sum() >= core.LIVE_MIN_FRAC * play["gpeak"]:
                 ben = core.find_beneficiary(c, run, i, sc["created"])
+                if ben is not None and ben.get("usable") is not None:
+                    usable[i] = ben["usable"]
                 if ben is not None:
                     rk = ben["ranking"].head(5)
                     f["bens"] = [dict(pid=int(r.player_id), name=str(r.name), x0=round(float(sc["P"][int(r.col), 0]), 2),
@@ -308,6 +313,11 @@ def precompute_play(idx):
         f["opts"] = options_at(play["match"], team, int(trk.frames[i]))
         frames.append(f)
 
+    umax = max((float(u.max()) for u in usable.values()), default=0.0)     # usable space, scaled to this play's peak
+    if umax > 0:
+        for f in frames:
+            if f["i"] in usable:
+                f["usable"] = enc(usable[f["i"]], umax)
     pos = {i: k for k, i in enumerate(idxs)}
     marks = {}
     for key, lab in ((a, "start"), (peak, "peak"), (prime, "prime"), (cut, "pass")):
@@ -416,7 +426,7 @@ def precompute_teamplay(mid, k):
                           e_pos=pos.get(min(e, hi), len(idxs) - 1),
                           path=(trk.pos[max(a, lo):min(e, hi) + 1, j] * sign).round(2).tolist()))
 
-    frames = []
+    frames, usable = [], {}
     for i in idxs:
         sc = scenes[i]
         live = i_start <= i <= i_end
@@ -435,6 +445,8 @@ def precompute_teamplay(mid, k):
             f["drag"] = [r2([ex[0], ex[1], now[0], now[1]]) + [d, m] for d, ex, now, m in sc["drag"]]
             if gains[i].sum() >= core.LIVE_MIN_FRAC * gpeak and gpeak > 0:
                 ben = core.team_play_beneficiaries(c, tpd, i, sc["created"], sc["movers"])
+                if ben is not None and ben.get("usable") is not None:
+                    usable[i] = ben["usable"]
                 if ben is not None:
                     rk = ben["ranking"].head(5)
                     f["bens"] = [dict(pid=int(r.player_id), name=str(r.name), x0=round(float(sc["P"][int(r.col), 0]), 2),
@@ -448,6 +460,11 @@ def precompute_teamplay(mid, k):
         f["opts"] = options_at(mid, team, int(trk.frames[i]))
         frames.append(f)
 
+    umax = max((float(u.max()) for u in usable.values()), default=0.0)     # usable space, scaled to this play's peak
+    if umax > 0:
+        for f in frames:
+            if f["i"] in usable:
+                f["usable"] = enc(usable[f["i"]], umax)
     marks = {}
     for key, lab in ((i_start, "start"), (peak, "peak"), (i_pass if i_pass is not None and i_pass <= hi else i_end,
                                                           "pass" if i_pass is not None else "end")):
@@ -554,8 +571,8 @@ PITCH_ITEMS = [("attackers", "Attacking players"), ("defenders", "Defending play
                ("path", "Path of the movement")]
 VERIFY_LAYERS = [("sk_run", "SkillCorner's run (start → end)"), ("sk_options", "SkillCorner's passing options")]
 LAYERS = [("links", "Lines from movers to the defenders they pull"), ("pc", "Who controls the pitch"),
-          ("bens_all", "Show every suggested run, not just the best"), ("created", "Space opened for teammates"), ("bens", "Where teammates should go"),
-          ("drag", "Where pulled defenders should be (circles)"), ("prime", "Prime space (designed and open)"),
+          ("bens_all", "Show every suggested run, not just the best"), ("created", "Usable space for teammates"), ("bens", "Where teammates should go"),
+          ("drag", "Where pulled defenders would have been (circles)"), ("prime", "Prime space (designed and open)"),
           ("designed", "Designed space (attack only)"), ("cover", "Is the vacated spot covered?"),
           ("expected", "Every defender's expected spot")]
 DEFAULT_LAYERS = ["attackers", "defenders", "ball", "path", "links", "pc", "created", "bens", "drag", "cover"]
@@ -578,7 +595,7 @@ app.layout = html.Div(className="shell", children=[
                            {"label": "Build-up", "value": "bu"}], ["opp", "drag", "bu"], id="filters", className="pills"),
             dcc.Dropdown([{"label": lab + ("" if (HAS_VALIDATION or not needs) else "  (run the validation section)"),
                            "value": k, "disabled": bool(needs and not HAS_VALIDATION)} for k, lab, needs in VERIFY_OPTS],
-                         None, id="verify", clearable=True, placeholder="Verify against known examples…",
+                         "sk", id="verify", clearable=True, placeholder="Verify against known examples…",
                          className="verify-select"),
             dcc.Loading(type="circle", color="#1f7a6a", className="list-loading", children=[
             html.Div(id="ind-wrap", children=[
@@ -663,7 +680,7 @@ app.layout = html.Div(className="shell", children=[
             html.Div("Contour line strength", className="slider-label"),
             dcc.Slider(id="contour-alpha", min=0.2, max=1, step=0.05, value=0.7, marks={0.2: "faint", 1: "strong"},
                        className="contour-slider"),
-            dcc.Checklist([{"label": "Light fill under the contours", "value": "fill"}], [], id="contour-fill",
+            dcc.Checklist([{"label": "Shade the space inside the contours", "value": "fill"}], ["fill"], id="contour-fill",
                           className="layers"),
             html.P("Click a player on the pitch to follow him. Click him again to let go.", className="hint"),
         ]),
@@ -682,13 +699,17 @@ def plays_for(mid, kinds, filters, verify=None):
     if verify:                                    # verifying: only the known examples, other filters ignored
         R = R[verify_mask(verify).reindex(R.index, fill_value=False)]
         filters = ()
+        if verify == "not_sk":                    # biggest space first, to check the headline examples
+            R = R.sort_values("created_opp_half", ascending=False)
     if "opp" in filters:
         R = R[R.attacking_half]
     if "drag" in filters:
         R = R[R.n_dragged > 0]
     if "bu" in filters:
         R = R[R.phase.isin(core.BUILDUP_PHASES)]
-    R = R.sort_values("created_opp_half", ascending=False).head(300).sort_values(["period", "frame_start"])
+    R = R.sort_values("created_opp_half", ascending=False).head(300)
+    if verify != "not_sk":                        # chronological, except when hunting the biggest untagged examples
+        R = R.sort_values(["period", "frame_start"])
     return [dict(id=int(k), team=core.team_names.get(int(r.team_id), ""), player=name(r.player_id),
                  kind="carry" if r.kind == "carry" else "run",
                  clock=clock_of(mid, r.frame_start, r.period), space=round(float(r.created_opp_half), 3),
