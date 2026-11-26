@@ -555,7 +555,7 @@ PITCH_ITEMS = [("attackers", "Attacking players"), ("defenders", "Defending play
 VERIFY_LAYERS = [("sk_run", "SkillCorner's run (start → end)"), ("sk_options", "SkillCorner's passing options")]
 LAYERS = [("links", "Lines from movers to the defenders they pull"), ("pc", "Who controls the pitch"),
           ("bens_all", "Show every suggested run, not just the best"), ("created", "Space opened for teammates"), ("bens", "Where teammates should go"),
-          ("drag", "Defenders pulled out of position"), ("prime", "Prime space (designed and open)"),
+          ("drag", "Where pulled defenders should be (circles)"), ("prime", "Prime space (designed and open)"),
           ("designed", "Designed space (attack only)"), ("cover", "Is the vacated spot covered?"),
           ("expected", "Every defender's expected spot")]
 DEFAULT_LAYERS = ["attackers", "defenders", "ball", "path", "links", "pc", "created", "bens", "drag", "cover"]
@@ -631,6 +631,7 @@ app.layout = html.Div(className="shell", children=[
                 html.Div(className="pitch-spinner", children=dcc.Loading(
                     html.Div(id="load-status", className="load-status"), type="circle", color="#1f7a6a")),
             ]),
+            dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
             html.Div(className="transport", children=[
                 html.Button("⏮", id="back", title="Back one frame"),
                 html.Button("Play", id="play", className="primary"),
@@ -659,6 +660,11 @@ app.layout = html.Div(className="shell", children=[
             html.H2("Layers"),
             dcc.Checklist([{"label": n, "value": k} for k, n in LAYERS],
                           [k for k in DEFAULT_LAYERS if k in dict(LAYERS)], id="layers", className="layers"),
+            html.Div("Contour line strength", className="slider-label"),
+            dcc.Slider(id="contour-alpha", min=0.2, max=1, step=0.05, value=0.7, marks={0.2: "faint", 1: "strong"},
+                       className="contour-slider"),
+            dcc.Checklist([{"label": "Light fill under the contours", "value": "fill"}], [], id="contour-fill",
+                          className="layers"),
             html.P("Click a player on the pitch to follow him. Click him again to let go.", className="hint"),
         ]),
     ]),
@@ -790,7 +796,9 @@ app.clientside_callback(ClientsideFunction("space", "render"),
                         Output("player-card", "children"),
                         Input("playdata", "data"), Input("frame", "value"), Input("layers", "value"),
                         Input("items", "value"), Input("vlayers", "value"), Input("selected", "data"),
-                        Input("reach", "data"))
+                        Input("reach", "data"), Input("contour-alpha", "value"), Input("contour-fill", "value"))
+app.clientside_callback(ClientsideFunction("space", "legend"), Output("legend", "children"),
+                        Input("layers", "value"), Input("items", "value"), Input("selected", "data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("plays", "style_data_conditional"),
                         Input("plays", "active_cell"), State("plays", "derived_viewport_data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("teamplays", "style_data_conditional"),

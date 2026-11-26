@@ -88,7 +88,7 @@ MIN_SEP = 4.0
 
 OCCUPIED_R = 5.0
 
-PIPELINE_VERSION = "v6"
+PIPELINE_VERSION = "v7"
 
 ABNORMAL_MIN_M = 3.0
 
@@ -104,7 +104,7 @@ TEAMPLAY_LEAD_S = 1.0
 
 TEAMPLAY_BUFFER_S = 1.0
 
-RUN_MIN_SPEED = 5.0
+RUN_MIN_SPEED = 2.24
 
 RUN_MIN_FRAMES = 7
 
@@ -1337,7 +1337,8 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=()) -> dict | None:
     return dict(col=int(top.col), player_id=int(top.player_id), name=top["name"], target=np.array([top.tx, top.ty]),
                 benefit=float(top.benefit), share=float(top.share), time_s=float(top.time_s), ease=float(top.ease),
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
-                ranking=ranking, frame_idx=int(i))
+                ranking=ranking, frame_idx=int(i),
+                usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)])
 
 def draw_pitch(ax, L=105, W=68, color="#999"):
     ax.plot([-L / 2, L / 2, L / 2, -L / 2, -L / 2], [-W / 2, -W / 2, W / 2, W / 2, -W / 2], color=color, lw=1)

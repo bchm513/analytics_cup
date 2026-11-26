@@ -14,14 +14,14 @@ where they should go. It has two notebooks and an interactive dashboard.
 analytics-cup-football/
 ├── notebooks/
 │   ├── space_creation.ipynb   definitions and pipeline: everything the dashboard needs
-│   └── space_analysis.ipynb   analysis on top of the defined spaces (reads saved results)
+│   ├── space_analysis.ipynb   analysis on top of the defined spaces (reads saved results)
+│   └── run_comparison.ipynb   SkillCorner's runs vs our space-creator movements
 ├── src/spacecreation/
 │   ├── core.py                analysis code, generated from space_creation.ipynb (don't edit by hand)
 │   └── loader.py              loads the notebook's cached outputs into core
 ├── app/
 │   ├── dashboard.py           the interactive dashboard (Dash + Plotly)
-│   ├── dashboard_passer.py    the same dashboard plus passer and runner contour views
-│   └── assets/                drawing and playback in the browser (space.js, passer.js) and styling (style.css)
+│   └── assets/                drawing and playback in the browser (space.js) and styling (style.css)
 ├── scripts/
 │   └── extract_core.py        regenerates src/spacecreation/core.py from the notebook
 ├── data/
@@ -119,6 +119,12 @@ python scripts\extract_core.py
 jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\space_analysis.ipynb
 ```
 
+**3b. Run comparison** (optional; scores every SkillCorner run with the same space model, cached match by match)
+
+```
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\run_comparison.ipynb
+```
+
 **4. Dashboard**
 
 ```
@@ -126,17 +132,6 @@ python app\dashboard.py
 ```
 
 Open http://127.0.0.1:8050 and stop it with Ctrl+C. Options: `--port 8060`, `--root path\to\analytics-cup-football`.
-
-**4b. Passer-view edition** (everything above, plus the contour panels; see below)
-
-```
-python app\dashboard_passer.py
-python app\dashboard_passer.py --check-feasibility
-```
-
-The second command doesn't open the dashboard: it scores every pass in the scored matches with the feasibility map
-and prints how well it separates completed from failed passes (AUC, completion rate by feasibility band, lofted vs
-ground).
 
 Running cell by cell in VS Code or Jupyter (`jupyter lab`) works the same way, in this order. Add `--allow-errors` to
 the nbconvert commands to keep going past a failing cell.
@@ -177,6 +172,16 @@ the nbconvert commands to keep going past a failing cell.
 The validation section's heavy pass (one scene per movement at its next pass, plus placebo and sensitivity reruns) is
 cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUILD = True` in Section 5.2 to redo it.
 
+**`run_comparison.ipynb` (SkillCorner runs vs space-creator movements)**
+
+| Section | What it does |
+|---|---|
+| 2 | Coverage: which SkillCorner runs our detector catches (by type, phase, speed, length) and why it misses the rest (the detector's rules replayed over SkillCorner's window) |
+| 3 | Three groups (SkillCorner only, both, ours only) measured with the same tracking features; effect sizes |
+| 4 | Space created by each group, with every SkillCorner run scored on its own window by the same model |
+| 5 | Two depth-3 decision trees: what makes a movement create space, and what separates our space creators from SkillCorner's runs |
+| 6 | Headline numbers in `data/outputs/run_comparison/claims.md`, tables as CSVs, figures in `figures/run_comparison/` |
+
 ---
 
 ## The dashboard
@@ -185,8 +190,18 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
   *Individual movements* lists runs and carries one by one. Pick a match (the two pose games are listed first), filter,
   and click any row.
 - **Playback** runs in the browser: play, pause, step, scrub, speed, and jump to start / peak / prime / pass.
+- **Usable space.** The main space layer shows space the movement opened *that a teammate can get to first*: strong
+  teal lines, with the green star marking the best spot for the teammate who gains most. Faint teal lines show space
+  that opened but nobody can reach in time (often decoy space). This needs the one-off patch
+  `python scripts\add_usable_space.py` (it adds two return values to `find_beneficiary` in the definitions notebook
+  and regenerates `core.py`; no rescore). Without it, the dashboard draws the raw space opened instead.
+- **Contours, not heat maps.** Every space layer is drawn as contour lines: usable space for teammates, prime
+  space, designed space, a clicked attacker's "where I get first" area, and who controls the pitch (red lines where
+  the attack controls it, blue where the defence does). A pulled defender is shown by a circle at his expected spot,
+  inside the space his movement opened (no arrow). A legend under the pitch explains whatever is switched on. *Contour line strength* in the Layers panel thins or
+  strengthens all of them; *Light fill under the contours* adds a faint fill.
 - **Layers:** who controls the pitch, space opened for teammates, where teammates should go (best suggestion; toggle to
-  show all), defenders pulled out of position (expected spot → actual), lines from movers to the defenders they pull,
+  show all), where pulled defenders should be (circles at their expected spots), lines from movers to the defenders they pull,
   prime space, designed space, vacated-spot cover, every defender's expected spot. Separate toggles for attacking
   players, defending players, ball and movement paths.
 - **Click a player:** attackers show where they can get before the quickest defender; defenders show how far they are
@@ -199,27 +214,6 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
   (SK, ★ dangerous, L line, ✓/✗ next pass, R reviewed), *This play* lists the checks, and two *Verify* layers draw
   SkillCorner's own run (dotted arrow) and its passing options (amber diamonds). The next-pass and review checks need
   the analysis notebook's Section 9 to have run (`validation_runs.pkl`); restart the dashboard afterwards.
-
-### Passer-view edition (`dashboard_passer.py`)
-
-Two extra panels under the timeline, synced to the same frame as the main pitch:
-
-- **Passer view:** the player on the ball (from SkillCorner's possession windows; held for up to 3 s while the ball
-  travels). A contour map shows where a pass would be worth most, with the best pass marked by a diamond and arrow.
-- **Runner view:** the green-star player from the main view, with the same map around him, his arrow to his best spot,
-  and what that spot is worth (pass value, chance the ball gets there, threat, his time to get there).
-- **Three layers**, each with its own toggle:
-  - *Pass value* (contour lines) = threat of the spot × chance the ball gets there × the team's control there. The
-    contour levels are the same in every frame, so peaks rise and fall as players move.
-  - *Threat* (purple shading) = how much more dangerous the spot is than where the ball is now (the xThreat surface).
-  - *Feasibility* (white fade) = spots a pass can't safely reach are faded out.
-- **Framing:** *Centred on the player* keeps the passer (or runner) in the middle while the pitch slides around him;
-  *Full pitch* shows everything.
-
-Feasibility is physics-based (first version): a ground pass travels at `BALL_SPEED_MS` (15 m/s) and is cut out if any
-defender can reach a point on its path first (reaction time, then top speed, as in the beneficiary code). A lofted
-pass (from `LOFT_MIN_M`, 20 m) can only be cut out near where it lands. The settings are at the top of
-`dashboard_passer.py`; check changes with `--check-feasibility`.
 
 ---
 

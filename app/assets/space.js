@@ -29,6 +29,38 @@ function ramp(rgb, a0, a1) {
   return [[0, `rgba(${rgb},${a0})`], [1, `rgba(${rgb},${a1})`]];
 }
 
+// Space layers are drawn as contour lines (or lines over a light fill) instead of heat maps.
+// lv = [first level, step]; alpha = line strength from the Layers panel (0.2-1).
+function contour(arr, g, rgb, lv, alpha, fill, width) {
+  const t = {type: "contour", x: g.xs, y: g.ys, z: zgrid(arr, g, -1), zmin: 0, zmax: 1, autocontour: false,
+             contours: {start: lv[0], end: 1, size: lv[1], coloring: fill ? "fill" : "lines", showlabels: false},
+             showscale: false, hoverinfo: "skip", line: {smoothing: 1.1, width: width || 1.5}};
+  if (fill) {
+    t.colorscale = [[0, `rgba(${rgb},0)`], [lv[0], `rgba(${rgb},0)`], [Math.min(lv[0] + 0.01, 1), `rgba(${rgb},${0.08 * alpha})`],
+                    [1, `rgba(${rgb},${0.42 * alpha})`]];
+    t.line.color = `rgba(${rgb},${alpha})`;
+  } else {
+    t.colorscale = [[0, `rgba(${rgb},${0.3 * alpha})`], [1, `rgba(${rgb},${alpha})`]];
+  }
+  return t;
+}
+
+// who controls the pitch: blue lines where the defence controls it, red where the attack does
+function controlContours(arr, g, alpha, fill) {
+  const z = zgrid(arr, g, -1), blue = "43,106,148", red = "200,57,78";
+  const base = {type: "contour", x: g.xs, y: g.ys, z: z, zmin: 0, zmax: 1, autocontour: false, showscale: false,
+                hoverinfo: "skip"};
+  const bands = Object.assign({}, base, {
+    contours: {start: 0.2, end: 0.8, size: 0.15, coloring: fill ? "fill" : "lines", showlabels: false},
+    line: {smoothing: 1.1, width: 1.1},
+    colorscale: fill
+      ? [[0, `rgba(${blue},${0.16 * alpha})`], [0.35, `rgba(${blue},0)`], [0.65, `rgba(${red},0)`], [1, `rgba(${red},${0.16 * alpha})`]]
+      : [[0, `rgba(${blue},${0.7 * alpha})`], [0.45, `rgba(${blue},${0.25 * alpha})`],
+         [0.55, `rgba(${red},${0.25 * alpha})`], [1, `rgba(${red},${0.7 * alpha})`]]});
+  if (fill) bands.line.color = "rgba(0,0,0,0)";
+  return [bands];
+}
+
 function pitchShapes() {
   const L = 105, W = 68, ln = {color: C.line, width: 1.4};
   const s = [
@@ -79,15 +111,61 @@ function benTable(bens) {
   return t;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Legend: only what is switched on
+// ---------------------------------------------------------------------------------------------------------------
+function swContour(rgb) {
+  return `<svg width="26" height="16" viewBox="0 0 26 16"><g fill="none" stroke-width="1.4">` +
+         `<ellipse cx="13" cy="8" rx="12" ry="7" stroke="rgba(${rgb},0.35)"/>` +
+         `<ellipse cx="13" cy="8" rx="8" ry="4.6" stroke="rgba(${rgb},0.65)"/>` +
+         `<ellipse cx="13" cy="8" rx="4" ry="2.3" stroke="rgb(${rgb})"/></g></svg>`;
+}
+function swSvg(inner) { return `<svg width="26" height="16" viewBox="0 0 26 16">${inner}</svg>`; }
+const LEGEND = [
+  ["created", () => swContour(C.created), "<b>Space opened for teammates</b>: each line is a level; the more lines, the more space the movement opened"],
+  ["prime", () => swContour(C.prime), "<b>Prime space</b>: space that was both designed and actually open"],
+  ["designed", () => swContour(C.designed), "<b>Designed space</b>: what the attack's shape opens, ignoring defenders"],
+  ["pc", () => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(200,57,78,0.8)" stroke-width="1.4"/>` +
+                     `<path d="M13 8 Q18 14 24 4" fill="none" stroke="rgba(43,106,148,0.8)" stroke-width="1.4"/>`),
+   "<b>Who controls the pitch</b>: red lines where the attack controls it, blue where the defence does"],
+  ["drag", () => swSvg(`<circle cx="13" cy="8" r="5.5" fill="none" stroke="${C.def}" stroke-width="2"/>`),
+   "<b>Where a pulled defender should be</b>: his expected spot; the space around it is the contour"],
+  ["links", () => swSvg(`<line x1="2" y1="12" x2="24" y2="4" stroke="rgba(200,57,78,0.6)" stroke-width="1.5" stroke-dasharray="2 2"/>`),
+   "<b>Mover to the defender he pulls</b>"],
+  ["bens", () => swSvg(`<line x1="2" y1="12" x2="17" y2="6" stroke="${C.ben}" stroke-width="2" stroke-dasharray="4 2"/>` +
+                       `<path d="M21 2 l1.5 3.6 3.5 .3 -2.7 2.4 .9 3.7 -3.2-2 -3.2 2 .9-3.7 -2.7-2.4 3.5-.3z" fill="${C.ben}"/>`),
+   "<b>Where a teammate should go</b>: arrow to his best spot in the space"],
+  ["cover", () => swSvg(`<circle cx="13" cy="8" r="6.5" fill="none" stroke="${C.ben}" stroke-width="1.6" stroke-dasharray="2 2"/>`),
+   "<b>Vacated spot</b>: green = still free, purple = overloaded, grey = covered again"],
+  ["expected", () => swSvg(`<circle cx="13" cy="8" r="4" fill="none" stroke="${C.def}" stroke-width="1.2"/>`),
+   "<b>Every defender's expected spot</b>"],
+  ["reach", () => swContour(C.reach), "<b>Where the clicked attacker gets first</b>"]
+];
+
+function legendHtml(layers, items, sel) {
+  const L = new Set((layers || []).concat(items || []));
+  if (sel) L.add("reach");
+  let h = "";
+  if (L.has("attackers") || L.has("defenders")) {
+    h += `<span class="lg">${swSvg(`<circle cx="8" cy="8" r="5.5" fill="${C.att}"/><circle cx="19" cy="8" r="5.5" fill="${C.def}"/>`)}` +
+         `<span><b>Attack</b> / <b>defence</b>; a black ring marks the mover</span></span>`;
+  }
+  for (const [key, sw, text] of LEGEND) {
+    if (L.has(key)) h += `<span class="lg">${sw()}<span>${text}</span></span>`;
+  }
+  return h;
+}
+
 window.dash_clientside = Object.assign({}, window.dash_clientside, {
   space: {
+    legend: function (layers, items, sel) { return legendHtml(layers, items, sel); },
     highlightRow: function (active, rows) {
       // mark the clicked row in the play list (a DataTable keeps no selection of its own)
       if (!active || !rows || !rows[active.row]) return [];
       return [{if: {filter_query: `{id} = "${rows[active.row].id}"`}, backgroundColor: "rgba(43,106,148,0.14)",
                fontWeight: 600}];
     },
-    render: function (data, k, layers, items, vlayers, sel, reach) {
+    render: function (data, k, layers, items, vlayers, sel, reach, alpha, fill) {
       if (!data || !data.frames || !data.frames.length) {
         return [emptyFigure(), benTable(null), "", "Pick a play from the list, or go to a moment by its match clock."];
       }
@@ -95,15 +173,13 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const f = data.frames[k], g = data.grid, L = new Set((layers || []).concat(items || [], vlayers || []));
       const traces = [], anns = [], shapes = pitchShapes();
 
-      if (L.has("pc") && f.pc) {
-        traces.push(heat(f.pc, g, [[0, "rgba(43,106,148,0.42)"], [0.5, "rgba(238,243,236,0)"],
-                                   [1, "rgba(200,57,78,0.42)"]], -1));
-      }
-      if (L.has("designed") && f.designed) traces.push(heat(f.designed, g, ramp(C.designed, 0.05, 0.6), 0.06));
-      if (L.has("created") && f.created) traces.push(heat(f.created, g, ramp(C.created, 0.08, 0.85), 0.05));
-      if (L.has("prime") && f.prime) traces.push(heat(f.prime, g, ramp(C.prime, 0.15, 0.9), 0.1));
+      const A = alpha == null ? 0.7 : alpha, F = (fill || []).includes("fill");
+      if (L.has("pc") && f.pc) traces.push(...controlContours(f.pc, g, A, F));
+      if (L.has("designed") && f.designed) traces.push(contour(f.designed, g, C.designed, [0.1, 0.15], A, F));
+      if (L.has("created") && f.created) traces.push(contour(f.created, g, C.created, [0.08, 0.14], A, F, 1.8));
+      if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
       if (sel && reach && reach.pid === sel && reach.frames && reach.frames[k]) {
-        traces.push(heat(reach.frames[k], g, ramp(C.reach, 0.05, 0.55), 0.08));
+        traces.push(contour(reach.frames[k], g, C.reach, [0.1, 0.2], A, F));
       }
 
       // the movement's path so far
@@ -143,8 +219,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           traces.push({type: "scatter", mode: "markers", x: [d[0]], y: [d[1]], hoverinfo: "text",
                        customdata: [d[4]],
                        hovertext: `${who}, ${data.roles[d[4]] || ""}: where he should have been${by}`,
-                       marker: {size: 12, color: "rgba(0,0,0,0)", line: {color: C.def, width: 2}}});
-          anns.push(arrowAnn(d[0], d[1], d[2], d[3], C.def, 2));
+                       marker: {size: 13, color: "rgba(0,0,0,0)", line: {color: C.def, width: 2.2}}});
         }
       }
       if (L.has("cover") && f.cover) {
