@@ -1173,79 +1173,6 @@ COARSE = Grid(105.0, 68.0, res=5.0)
 def cosine_rows(A, B):
     return (A * B).sum(1) / (np.linalg.norm(A, axis=1) * np.linalg.norm(B, axis=1) + 1e-12)
 
-POSE_FPS = 25
-
-POSE_MATCHES = (1925299, 1996435)
-
-def iter_pose(path: Path):
-    if path.suffix == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            for line in fh:
-                yield json.loads(line)
-    elif path.suffix == ".zip":
-        with zipfile.ZipFile(path) as z:
-            with z.open(z.namelist()[0]) as fh:
-                for line in fh:
-                    yield json.loads(line)
-
-def wrap180(a):
-    return (np.asarray(a) + 180) % 360 - 180
-
-def pose_rows(path: Path, meta: MatchMeta, wanted_10fps: set | None = None, max_err_cm: float = 15.0) -> pd.DataFrame:
-    team_of = dict(zip(meta.players.player_id, meta.players.team_id))
-    rows = []
-    for rec in iter_pose(path):
-        f10 = math.floor(rec["frame"] * FPS / POSE_FPS + 0.5)
-        if wanted_10fps is not None and f10 not in wanted_10fps:
-            continue
-        for p in rec.get("player_data") or []:
-            J = p.get("joints")
-            if not J or "lShoulder" not in J or "rShoulder" not in J:
-                continue
-            (lx, ly, _), (rx, ry, _) = J["lShoulder"]["xyz"], J["rShoulder"]["xyz"]
-            width = math.hypot(rx - lx, ry - ly)
-            err = max(J["lShoulder"].get("p90_mae_cm") or 99, J["rShoulder"].get("p90_mae_cm") or 99)
-            if not (0.15 <= width <= 0.60) or err > max_err_cm:
-                continue
-            shoulder = math.degrees(math.atan2(rx - lx, -(ry - ly)))      # left→right axis rotated +90°
-            head = np.nan
-            if all(k in J for k in ("nose", "lEar", "rEar")):
-                ex, ey = (J["lEar"]["xyz"][0] + J["rEar"]["xyz"][0]) / 2, (J["lEar"]["xyz"][1] + J["rEar"]["xyz"][1]) / 2
-                head = math.degrees(math.atan2(J["nose"]["xyz"][1] - ey, J["nose"]["xyz"][0] - ex))
-            team = team_of.get(p["player_id"])
-            s = meta.direction.get((team, rec["period"]), 1)
-            flip = 0 if s == 1 else 180
-            rows.append(dict(frame25=rec["frame"], frame=f10, period=rec["period"], player_id=p["player_id"],
-                             team_id=team, shoulder_deg=float(wrap180(shoulder + flip)),
-                             head_deg=float(wrap180(head + flip)) if not np.isnan(head) else np.nan, err_cm=err))
-    df = pd.DataFrame(rows)
-    if len(df):
-        df["head_rel_deg"] = wrap180(df.head_deg - df.shoulder_deg)
-        a = df.shoulder_deg.abs()
-        df["orientation"] = np.where(a < 45, "facing forward", np.where(a <= 135, "side-on / open", "back to goal"))
-    return df
-
-def scans_before(pose: pd.DataFrame, player_id: int, frame: int, secs: float = 2.0, thr: float = 30.0) -> float:
-    w = pose[(pose.player_id == player_id) & (pose.frame <= frame) & (pose.frame > frame - secs * FPS)]
-    if len(w) < 10:
-        return np.nan
-    rel = w.sort_values("frame25").head_rel_deg.rolling(5, center=True, min_periods=1).median().values
-    out = np.abs(rel) > thr
-    return float(np.sum(out[1:] & ~out[:-1]))
-
-def orientation_at(pose: pd.DataFrame, player_id, frame, tol: int = 2):
-    w = pose[(pose.player_id == player_id) & ((pose.frame - frame).abs() <= tol)]
-    if not len(w):
-        return np.nan, None
-    r = w.iloc[(w.frame - frame).abs().argmin()]
-    return r.shoulder_deg, r.orientation
-
-def per30(s):
-    return s / mins.minutes_tip.reindex(s.index) * 30
-
-def z(s):
-    return (s - s.mean()) / s.std()
-
 from matplotlib.lines import Line2D
 
 import textwrap
@@ -1830,62 +1757,6 @@ def team_play_beneficiaries(ctx, tp, i, created, movers):
     pseudo = SimpleNamespace(team_id=int(tp["team_id"]), player_id=-1, match_id=int(tp["match_id"]))
     return find_beneficiary(ctx, pseudo, i, created, exclude_pids=movers)
 
-SHOWCASE_N = 12
-
-SHOWCASE_POOL = 300
-
-def concentration(maps, top=10):
-    m = np.stack(maps)
-    tot = m.sum(1)
-    return np.where(tot > 0, -np.sort(-m, axis=1)[:, :top].sum(1) / np.maximum(tot, 1e-12), 0.0)
-
-def showcase_features(ctx, run) -> dict:
-    trk = ctx.trk
-    peak, peak_val = space_peak(ctx, run)
-    sc = run_scene(ctx, run, peak, with_created=True)
-    ben = find_beneficiary(ctx, run, peak, sc["created"])
-    drag = np.linalg.norm(sc["drag_now"] - sc["drag_exp"], axis=1) if len(sc["drag_now"]) else np.zeros(0)
-    used = False
-    if ben is not None:
-        hi = trk.frames[min(peak + 4 * FPS, len(trk.frames) - 1)]
-        p = PASSES[(PASSES.match_id == run.match_id) & (PASSES.team_id == run.team_id)
-                   & PASSES.frame_pass.between(trk.frames[int(run.idx_start)], hi)]
-        near = np.hypot(p.target_x - ben["target"][0], p.target_y - ben["target"][1]) <= 8
-        used = bool(((p.target_id == ben["player_id"]) | near).any())
-    vac = vacated_check(ctx, run, peak=peak, sc=sc, ben=ben)
-    return dict(peak_idx=peak, peak_space=peak_val, drag_m=float(np.nanmax(drag)) if len(drag) else 0.0,
-                vacated=vac["vacated"], space_to_spot=vac["space_to_spot"],
-                ben_name=ben["name"] if ben else None, ben_share=ben["share"] if ben else 0.0,
-                ben_time=ben["time_s"] if ben else np.nan, ben_control=ben["control"] if ben else 0.0,
-                ben_def_m=ben["nearest_def_m"] if ben else 0.0,
-                ben_target_x=ben["target"][0] if ben else np.nan, ball_used=used)
-
-SIM_FEATS = ["decoy_dist", "created_cx", "created_cy", "concentration", "dx", "dy", "x_end", "y_end", "opp_half_share"]
-
-def locate_run(match_id, player, clock, tol_s=6):
-    """Find a movement by match, player name (part of it is fine) and match clock, e.g. "P1 08:47"."""
-    if match_id not in metas:
-        return None
-    trk, _ = load_match(match_id)
-    p = int(clock.split()[0][1])
-    mm, ss = map(int, clock.split()[1].split(":"))
-    f = trk.frames[trk.period == p].min() + ((mm * 60 + ss) - (45 * 60 if p == 2 else 0)) * FPS
-    pids = mins.index[mins["name"].str.contains(player, case=False, na=False)]
-    m = RUNS[(RUNS.match_id == match_id) & RUNS.player_id.isin(pids)
-             & ((RUNS.frame_start - f).abs() <= tol_s * FPS)]
-    return (m.frame_start - f).abs().idxmin() if len(m) else None
-
-def more_like_this(seed, n=10, same_kind=True):
-    base = cand if seed in cand.index else pd.concat([cand, RUNS.loc[[seed]].assign(
-        decoy_dist=np.hypot(RUNS.at[seed, "created_cx"] - RUNS.at[seed, "x_end"], RUNS.at[seed, "created_cy"] - RUNS.at[seed, "y_end"]),
-        concentration=concentration([RUNS.at[seed, "defence_map"]]))])
-    if same_kind:
-        base = base[base.kind == RUNS.at[seed, "kind"]]
-    X = StandardScaler().fit_transform(base[SIM_FEATS].fillna(0))
-    d = np.linalg.norm(X - X[list(base.index).index(seed)], axis=1)
-    out = base.assign(similarity_dist=d).drop(index=seed).sort_values("similarity_dist")
-    return out.groupby("player_id").head(1).head(n)
-
 OVERLAP_MIN = 0.25
 
 PRIME_WINDOW_FRAC = 0.5
@@ -2079,14 +1950,3 @@ def animate_blind(run, ctx, out, cid):
     anim = animation.FuncAnimation(fig, draw, frames=len(seq), interval=100)
     anim.save(out, writer=animation.PillowWriter(fps=10))
     plt.close(fig)
-
-def yes_rate(s):
-    s = s.dropna().astype(str).str.strip().str.lower().str[0]
-    s = s[s.isin(["y", "n"])]                     # unsure answers are left out
-    if not len(s):
-        return pd.Series({"rate": np.nan, "n": 0, "ci_low": np.nan, "ci_high": np.nan})
-    p, n, z = (s == "y").mean(), len(s), 1.96     # Wilson 95% interval
-    d = 1 + z ** 2 / n
-    c = (p + z ** 2 / (2 * n)) / d
-    h = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / d
-    return pd.Series({"rate": p, "n": n, "ci_low": c - h, "ci_high": c + h})

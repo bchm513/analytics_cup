@@ -1,21 +1,13 @@
-# Data: SkillCorner data must never be committed (competition rules)
-data/opendata/
-data/cache/
-data/outputs/
-
-# Outputs
+# Data and everything generated from it (the rules: no data in the repository)
+data/
 figures/
-
-# Python
-.venv/
+# Python / Jupyter
 __pycache__/
 *.pyc
-.pytest_cache/
-
-# Notebooks
 .ipynb_checkpoints/
-
-# Editors and OS
-.vscode/
-.DS_Store
-Thumbs.db
+*_executed.ipynb
+.venv/
+venv/
+# Archives and local scratch
+_archive/
+*.zip
