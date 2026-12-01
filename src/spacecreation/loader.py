@@ -106,6 +106,48 @@ def space_zones(runs: pd.DataFrame) -> pd.DataFrame:
     return runs
 
 
+CORNER_FALLBACK_S = 6.0   # a corner with no set-play phase around it: its delivery is the first few seconds
+
+
+def corner_windows(mid: int):
+    """(frame_start, frame_end) of each corner-kick delivery in a match: from the corner (SkillCorner's
+    game_interruption_before) to the end of the set-play phase it starts, or CORNER_FALLBACK_S if there isn't one.
+    What follows the delivery (second balls, clearances, counters) is a new phase and is kept."""
+    try:
+        ev, ph = core.load_events(mid), core.load_phases(mid)
+    except (FileNotFoundError, OSError):
+        return []
+    col = "game_interruption_before"
+    if col not in ev:
+        return []
+    starts = sorted(ev.loc[ev[col].astype(str).str.startswith("corner"), "frame_start"].dropna().astype(int).unique())
+    out = []
+    for f0 in starts:
+        sp = ph[(ph.team_in_possession_phase_type == "set_play") & (ph.frame_start <= f0 + 10 * 10)
+                & (ph.frame_end >= f0)]
+        f1 = int(sp.frame_end.max()) if len(sp) else int(f0 + CORNER_FALLBACK_S * 10)
+        out.append((int(f0) - 20, f1))         # from just before the kick
+    return out
+
+
+def corner_flags(runs: pd.DataFrame) -> pd.DataFrame:
+    """Flag movements that overlap a corner-kick delivery (column `corner`). Lists, filters and reports leave them
+    out; the follow-up play after the delivery still counts."""
+    if "corner" in runs:
+        return runs
+    runs["corner"] = False
+    for mid, idx in runs.groupby("match_id").groups.items():
+        w = corner_windows(int(mid))
+        if not w:
+            continue
+        fs, fe = runs.loc[idx, "frame_start"].to_numpy(), runs.loc[idx, "frame_end"].to_numpy()
+        hit = np.zeros(len(idx), bool)
+        for a, b in w:
+            hit |= (fs <= b) & (fe >= a)
+        runs.loc[idx, "corner"] = hit
+    return runs
+
+
 def check_version(out: Path):
     """Warn when core.py is older than the saved results: the definitions notebook was rerun with new settings but
     scripts/extract_core.py wasn't, so anything reading core (dashboard, analysis notebooks) has stale settings."""
@@ -164,7 +206,7 @@ def init(root, match_ids=None, verbose=True):
     check_version(out)
     runs_path = out / "runs_enriched.pkl" if (out / "runs_enriched.pkl").exists() else out / "runs_full.pkl"
     with open(runs_path, "rb") as fh:
-        core.RUNS = space_zones(_attacking_half(_NotebookUnpickler(fh).load()))
+        core.RUNS = corner_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
     if verbose:
         print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements ({runs_path.name}), "

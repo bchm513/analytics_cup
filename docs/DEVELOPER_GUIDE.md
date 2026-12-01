@@ -292,10 +292,18 @@ pytest
 - **Never suggested:** the player on the ball (the attacker closest to it, within `CARRIER_R_M`), anyone in an offside
   position at that frame (in the opponent's half, ahead of the ball and of the second-last defender by more than
   `OFFSIDE_TOL_M`), a mover for space his own pull opened, center-backs and keepers.
-- **Contested,** from the passer's view: a pass played into the spot now (from the ball, `BALL_LAUNCH_S` + distance at
-  `BALL_SPEED`) would arrive after a defender can get there, by more than `CONTEST_MARGIN_S`. The arrow is dotted and
-  gray with a hollow star, and the table tags the player *contested*. *Gets there first* is separate: the runner's
-  chance of beating every defender to the spot.
+- **Contested** asks whether a pass played into the spot now would work (`pass_risk`). Two checks: the **pass's
+  path** (a defender can reach a point on it more than `LANE_MARGIN_S`, 0.5 s, before the ball, which travels at
+  `BALL_SPEED` after `BALL_LAUNCH_S`) and the **spot** (a defender gets there more than `SPOT_MARGIN_S`, 1.5 s, before
+  the receiver can take the ball, which is when both he and the ball are there; he loses `TURN_S_PER_90` per 90 degrees
+  of turn if he is running the other way). Either one makes it contested: about 40% of suggestions on the pose matches.
+  The arrow's color shows how open the pass is (`openScore` in `space.js`: the lower of "not cut out on the way" and
+  "not beaten to the spot", 0-100): the attacking team's color when open, gray when contested, almost flat below 25
+  and above 75 with the change in between. Contested ones are also dotted with a hollow star, and the table tags the
+  player *contested*. *Gets there first* is
+  separate: the runner's chance of beating every defender to the spot.
+- **Click a star** for the numbers behind it: pass length and time, the runner's time and turn, the quickest
+  defender, both margins and the verdict. The suggested player has a ring around him; arrows are thin.
 - **Possession check.** When a defender is closest to the ball (within `CARRIER_R_M`), a note under the table says
   the possession tag may be off at that frame; SkillCorner's tag still decides which team is attacking.
 - These options apply to the dashboard only (`SUGGEST` in `app/dashboard.py`); scoring uses `find_beneficiary`'s
@@ -430,6 +438,85 @@ matches.
 
 Keep these out of git (`.gitignore`): `data/opendata/`, `data/cache/`, `data/outputs/`, `figures/review*/`.
 
+## Who pulled whom (dashboard)
+
+Scoring credits a pull to a movement when the defender tracked that player (nearest attacker for at least half the
+movement, moving with him, out of position and getting further out). On screen, `attribute_pull` checks each pulled
+defender again over the play, from the start of the movement to the frame shown:
+- **Didn't track back.** If his spot moved away from him more than he moved away from it (his own movement is under
+  `LEFT_SHARE` of the gap), nobody pulled him: no line from a mover, and the hover says so. The space still shows.
+- **Best explanation.** Otherwise each mover in the play, and the player on the ball, is scored by how well his
+  movement lines up with the defender's (relative to each team's shift) and how close he stayed (`ATTR_DIST_M`;
+  anyone further than `ATTR_MAX_M` on average is ruled out). The best one gets the line. When it is the player on the
+  ball, the defender was drawn to the ball (pressing), shown as such.
+- **Nobody nearby.** If no candidate within `ATTR_MAX_M` explains it, no line is drawn.
+
+`PULL_RULES_IN_SCORING` (off) applies the didn't-track-back and pressing rules to scoring too; it needs a rescore and
+a new `PIPELINE_VERSION`. Center-backs can pull defenders like anyone else; they are only never *suggested* as runners.
+
+## Positions (dashboard)
+
+Roles come from SkillCorner's match sheet (the player's listed position for the match). `roles_now` swaps left and
+right when a player has spent the last `ROLE_LOOKBACK_S` (45 s) on the other side of the pitch, so a listed LW playing
+on the right reads "RW (listed LW)". Display only for now; the expected-position model still uses the listed roles.
+
+## How strict a movement has to be
+
+`RUN_PRESET` in `space_creation.ipynb` switches what counts as a movement:
+- `"broad"` (default, the v8 results): at least 5 mph (2.24 m/s) for 0.7 s, at least 3 m from the ball.
+- `"strict"`: closer to SkillCorner's runs without matching them: at least about 7.8 mph (3.5 m/s) for 1.0 s,
+  covering at least 5 m in a straight line.
+The preset is added to `PIPELINE_VERSION` ("v8-strict"), so each keeps its own per-match results. To use strict,
+set it, rerun `space_creation.ipynb` (a full rescore, several hours), then `extract_core.py` and the other notebooks.
+To go back, set `"broad"` and rerun the same steps: the broad per-match results are still cached, so
+`space_creation.ipynb` takes minutes, not hours. The dashboard and reports always show whichever preset ran last.
+
+## Corner kicks
+
+Movements during a corner-kick delivery are left out of the dashboard lists, team plays and the zone and defending
+reports (`loader.corner_flags`, column `corner`): from the corner (SkillCorner's `game_interruption_before`) to the
+end of the set-play phase it starts, or `CORNER_FALLBACK_S` without one. What follows (second balls, clearances,
+counters) is a new phase and still counts. The run comparison and validation notebooks still include them.
+
+## Blind review (dashboard tab)
+
+The **Blind review** tab replaces the GIF review: every case plays in the dashboard itself, so it always matches the
+current drawing style.
+- **Draw a new review set** samples movements from every loaded match (30 by default): the movements with the most
+  space, random credited ones, random ones the model did *not* credit (to catch misses) and a few with poor tracking,
+  shuffled. Corner-kick deliveries are left out. Draw as many sets as you like; older ones are kept.
+- **Blind first.** A case opens with only the players, the ball and the movement's path: no contours, pulled
+  defenders, suggestions, legend, peak or pass marks, or run-type label. Answer the blind questions, then **Reveal the
+  model** and answer the rest. Blind answers lock once you reveal.
+- **Answers save as you click** (notes when you click away from the box). ✓ marks a case with every question answered,
+  ½ one with the blind questions answered.
+- **Edit the checklist** to add a question (blind or after the reveal) or delete one. The checklist is shared by every
+  set (`questions.json`); deleting hides a question but keeps answers already given.
+- **Results so far** tallies yes-rates with 95% intervals ("unsure" left out) and, for the blind questions with a
+  model counterpart ("pulled a defender", "opened space"), how often your blind answer agrees with the model, how
+  much of what you saw it catches and how often it credits something you didn't see. It writes `summary.md` and
+  `results.csv` into the set's folder.
+
+Files: `data/reviews/` (`data/quick/reviews/` in quick mode): `questions.json`, and per set `cases.csv` (with the
+model's own answers), `answers.csv`, `summary.md`, `results.csv`. Code: `src/spacecreation/review.py`.
+
+## Contour styles
+
+*Usable space* is drawn as slightly translucent lines over a stronger shaded area; *space created* as faint lines.
+*Who controls the pitch* is a soft spray in each team's color: five strokes from wide and very faint to narrow and
+stronger, so it fades toward its edges, rather than a thin line.
+
+## Timeline
+
+Plays show at least `MIN_VIEW_S` (5 s) and at least `PASS_AFTER_S` (2 s) after the pass; the box beside the timeline
+gives the match clock with frames (period, mm:ss:ff at 10 frames a second). The play's title is in the attacking
+team's color.
+
+## Plays worth showing
+
+- Brisbane FC team play at P2 61:45 (5 movements, space 0.044, right half-space · box): a clean example of pulled
+  defenders opening space in the box. Flagged by Ben as a showcase candidate.
+
 ## Known limitations
 
 - **Possession tags.** Which team is attacking comes from SkillCorner's possession tags. Now and then a play starts
@@ -438,5 +525,8 @@ Keep these out of git (`.gitignore`): `data/opendata/`, `data/cache/`, `data/out
 - **Offside** is judged from positions at the frame shown, not at the moment a pass would be played.
 - **Team-play totals** add each mover's space, so two movers pulling the same defender count it twice.
 - **Ball height** isn't in the tracking data: lofted passes are treated like passes along the ground.
+- **Tracking glitches.** Very occasionally a player isn't tracked correctly (for example a "ghost" passer who plays
+  the ball but isn't captured at that moment). These come from the data and can't be fixed here.
+- **Positions** are the match-sheet roles, with only left and right adjusted on screen.
 - **Where** uses the center of the opened space, which leans toward the middle of the pitch when space opens on both
   sides.

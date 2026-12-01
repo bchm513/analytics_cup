@@ -106,13 +106,24 @@ TEAMPLAY_LEAD_S = 1.0
 
 TEAMPLAY_BUFFER_S = 1.0
 
-RUN_MIN_SPEED = 2.24
+RUN_PRESET = "broad"
 
-RUN_MIN_FRAMES = 7
+RUN_PRESETS = {
+    "broad":  dict(speed=2.24, frames=7,  dist=0.0),   # 5 mph for 0.7 s (the v8 results)
+    "strict": dict(speed=3.5,  frames=10, dist=5.0),   # about 7.8 mph for 1.0 s, covering at least 5 m
+}
+
+RUN_MIN_SPEED = RUN_PRESETS[RUN_PRESET]["speed"]
+
+RUN_MIN_FRAMES = RUN_PRESETS[RUN_PRESET]["frames"]
+
+RUN_MIN_DIST_M = RUN_PRESETS[RUN_PRESET]["dist"]
 
 RUN_MAX_GAP = 2
 
 RUN_MIN_BALL_DIST = 3.0
+
+PIPELINE_VERSION = PIPELINE_VERSION + ("" if RUN_PRESET == "broad" else f"-{RUN_PRESET}")
 
 DRAG_MIN_DISP = 1.5
 
@@ -596,7 +607,8 @@ def detect_runs(trk: Tracking, meta: MatchMeta, onball: np.ndarray) -> list[dict
         moving = np.nan_to_num(speed[:, j]) >= RUN_MIN_SPEED
         moving = binary_closing(moving & off_ball, structure=np.ones(RUN_MAX_GAP + 1)) & off_ball & in_poss
         for a, b in contiguous_segments(moving, trk.frames):
-            if b - a >= RUN_MIN_FRAMES and not np.isnan(trk.pos[a:b, j, 0]).any():
+            if b - a >= RUN_MIN_FRAMES and not np.isnan(trk.pos[a:b, j, 0]).any() \
+                    and np.linalg.norm(trk.pos[b - 1, j] - trk.pos[a, j]) >= RUN_MIN_DIST_M:
                 rows.append(_movement_record(trk, role, j, a, b, "off_ball", speed))
     return rows
 
@@ -774,6 +786,15 @@ def score_run(ctx: MatchContext, run) -> dict:
         if len(others) and np.linalg.norm(others - E[k], axis=1).min() < OCCUPIED_R:
             covered_drag[k] = True
     dragged = dragged & ~covered_drag
+    # Optional (off until the final rescore): a defender who closed down the ball, or who simply didn't track back
+    # while his spot moved away from him, wasn't pulled by this movement.
+    if PULL_RULES_IN_SCORING and dragged.any():
+        car = ball_carrier(st, trk)
+        car_col = None if car is None or car == int(run.player_id) else int(np.flatnonzero(trk.player_ids == car)[0])
+        for k in np.flatnonzero(dragged):
+            _, kind = attribute_pull(ctx, run.team_id, int(dfn[k]), [j], a, e, car_col)
+            if kind in ("left", "ball"):
+                dragged[k] = False
     # Keepers are never part of the drawing scheme
     dragged = dragged & np.array([ctx.role.get(trk.player_ids[k]) != "GK" for k in dfn], bool)
 
@@ -1190,6 +1211,8 @@ GIF_PRE_S, GIF_POST_S = 2.5, 3.0
 
 MIN_VIEW_S = 5.0
 
+PASS_AFTER_S = 2.0
+
 PAUSE_START_S, PAUSE_PEAK_S = 0.8, 2.5
 
 PEAK_SEARCH_S = 2.0
@@ -1238,7 +1261,25 @@ BALL_SPEED = 15.0
 
 BALL_LAUNCH_S = 0.3
 
-CONTEST_MARGIN_S = 0.3
+LANE_MARGIN_S = 0.5
+
+SPOT_MARGIN_S = 1.5
+
+TURN_S_PER_90 = 0.3
+
+LANE_SKIP_M = 2.0
+
+ATTRIBUTE_PULLS = True
+
+ATTR_MIN_FRAMES = 5
+
+ATTR_DIST_M = 10.0
+
+ATTR_MAX_M = 25.0
+
+LEFT_SHARE = 0.35
+
+PULL_RULES_IN_SCORING = False
 
 def offside_mask(st, att):
     """Which of these attackers (indices into st) stand in an offside position: in the opponent's half, ahead of the
@@ -1280,6 +1321,42 @@ def opened_pockets(ctx, opened):
     masks = [lab == k for k in range(1, n + 1)]
     masks = [m for m in masks if opened[m].sum() >= POCKET_MIN_SHARE * tot]
     return sorted(masks, key=lambda m: -opened[m].sum())[:MAX_POCKETS]
+
+def pass_risk(P, V, dfn, ball, r_col, spot):
+    """How hard is it to get the ball to `spot` for teammate r_col right now? The whole pass, not just the race:
+      lane   the pass's path: the best margin any defender has to reach a point on it before the ball
+             (seconds; positive = the ball gets there first), shown as the chance he cuts it out;
+      spot   the receiver can take the ball once both he and the ball are there (his time includes turning if he is
+             running the other way); margin over the quickest defender to the spot, shown as the chance he's beaten.
+    Contested when a defender reaches the ball's path more than LANE_MARGIN_S before it, or the spot more than
+    SPOT_MARGIN_S before the receiver can take the ball there. Returns the numbers shown when the star is clicked."""
+    spot = np.asarray(spot, float)
+    dist = float(np.linalg.norm(spot - ball))
+    t_ball = BALL_LAUNCH_S + dist / BALL_SPEED
+    v = V[r_col]
+    to = spot - P[r_col]
+    speed = float(np.linalg.norm(v))
+    ang = float(np.degrees(np.arccos(np.clip(v @ to / (speed * np.linalg.norm(to) + 1e-9), -1, 1)))) if speed > 1 else 0.0
+    turn = TURN_S_PER_90 * ang / 90 if speed > 2 else 0.0
+    t_run = float(arrival_times(P[[r_col]], V[[r_col]], spot[None])[0, 0]) + turn
+    t_recv = max(t_run, t_ball)
+    t_def = float(arrival_times(P[dfn], V[dfn], spot[None])[:, 0].min()) if len(dfn) else 99.0
+    spot_margin = t_def - t_recv
+    n = max(int(dist // 2), 1)
+    path = ball[None] + (spot - ball)[None] * np.linspace(0, 1, n + 1)[1:-1, None] if n > 1 else np.zeros((0, 2))
+    path = path[np.linalg.norm(path - ball, axis=1) >= LANE_SKIP_M] if len(path) else path
+    if len(path) and len(dfn):
+        t_b = BALL_LAUNCH_S + np.linalg.norm(path - ball, axis=1) / BALL_SPEED
+        lane_margin = float((arrival_times(P[dfn], V[dfn], path) - t_b[None]).min())
+    else:
+        lane_margin = 99.0
+    sig = lambda m: float(1 / (1 + np.exp(m / ARRIVAL_SIGMA)))          # chance the defender wins, from a margin
+    contested = bool(lane_margin < -LANE_MARGIN_S or spot_margin < -SPOT_MARGIN_S)
+    return dict(lane=round(sig(lane_margin + LANE_MARGIN_S), 3), spot=round(sig(spot_margin + SPOT_MARGIN_S), 3),
+                lane_margin=round(lane_margin, 2), spot_margin=round(spot_margin, 2), pass_m=round(dist, 1),
+                t_ball=round(t_ball, 2), t_run=round(t_run, 2), t_def=round(t_def, 2), turn_deg=round(ang),
+                lane_cut=bool(lane_margin < -LANE_MARGIN_S), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
+                contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
                      offside=False, exclude_carrier=False) -> dict | None:
@@ -1336,13 +1413,14 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     benefit = score.sum(1) * ctx.grid.cell_area
     if benefit.max() <= 0:
         return None
-    # Contested, from the passer's view: a pass played into the spot now travels from the ball at BALL_SPEED. The spot
-    # is contested when a defender can get there clearly before the ball (CONTEST_MARGIN_S). Whether the runner beats
-    # the defenders there is a separate number (ease, "gets there first").
-    t_ball = BALL_LAUNCH_S + np.linalg.norm(pts - ball, axis=1) / BALL_SPEED
+    # Contested: how likely a pass played into the spot now is to work (pass_risk): cut out on the way, beaten to the
+    # spot, or the receiver turning. "Gets there first" (ease) stays the runner's own race to the spot.
+    risk = {}
 
-    def is_contested(r, c):
-        return bool(t_def[c] < t_ball[c] - CONTEST_MARGIN_S)
+    def is_contested(r, c):                 # see pass_risk: lane, spot race and the receiver's turn
+        if (r, c) not in risk:
+            risk[(r, c)] = pass_risk(P, V, st["dfn"], ball, int(att[r]), pts[c])
+        return risk[(r, c)]["contested"]
 
     best_c = np.argmax(score, axis=1)                                   # each teammate's best spot
     rows = np.arange(len(att))
@@ -1356,6 +1434,9 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                             "contested": [is_contested(r, c) for r, c in zip(rows, best_c)]}
                            ).sort_values("benefit", ascending=False)
     ranking["name"] = ranking.player_id.map(mins["name"])
+    pos_of = {int(a_): r for r, a_ in enumerate(att)}
+    ranking["risk"] = [risk.get((pos_of[int(col)], int(c)), {}) for col, c in
+                       zip(ranking.col, best_c[[pos_of[int(col)] for col in ranking.col]])]
     top = ranking.iloc[0]
     found_pockets = []
     if len(pocket_masks) > 1:              # the best runner into each pocket (a different player for each)
@@ -1372,7 +1453,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
             used.add(pid)
             found_pockets.append(dict(player_id=pid, name=mins["name"].get(pid, str(pid)), col=int(att[r]),
                                       tx=float(pts[c, 0]), ty=float(pts[c, 1]), time_s=float(t_att[r, c]),
-                                      ease=float(ease[r, c]), contested=is_contested(r, c),
+                                      ease=float(ease[r, c]), contested=is_contested(r, c), risk=risk[(r, c)],
                                       score=float(sub[r, c]), pocket_share=float(opened[m].sum() / tot),
                                       cx=float((opened[m] * pts[m, 0]).sum() / opened[m].sum()),
                                       cy=float((opened[m] * pts[m, 1]).sum() / opened[m].sum())))
@@ -1506,6 +1587,9 @@ def gif_window(ctx, run, peak):
     a, e = int(run.idx_start), int(run.idx_end)
     lo = max(a - int(GIF_PRE_S * FPS), 0)
     hi = min(max(e, peak) + int(GIF_POST_S * FPS), len(trk.frames) - 1)
+    cut = pass_cutoff(ctx, run)
+    if cut is not None:                                  # keep watching at least PASS_AFTER_S after the pass
+        hi = min(max(hi, int(cut + PASS_AFTER_S * FPS)), len(trk.frames) - 1)
     lo, hi = pad_window(trk, lo, hi, a)
     idxs = np.arange(lo, hi + 1)
     return idxs[trk.period[idxs] == trk.period[a]]
@@ -1842,6 +1926,58 @@ def build_team_plays(runs: pd.DataFrame, passes: pd.DataFrame) -> pd.DataFrame:
         out["phase"] = out.members.apply(lambda m: runs.loc[m[0], "phase"])
     return out
 
+def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None):
+    """Who (if anyone) pulled defender d_col between frames w0 and i, judged from how he moved.
+    Returns (player_id or None, kind): kind "pulled" (a mover's movement explains it), "ball" (he moved to press the
+    ball: credited to the player on the ball), "left" (he didn't track back: his spot moved away from him more than
+    he moved away from it, so nobody pulled him) or "none" (no candidate within ATTR_MAX_M moved in a way that
+    explains it). Candidates are scored by how well their own movement lines up with
+    the defender's (relative to each team's shift) and how close they stayed to him."""
+    trk = ctx.trk
+    if i - w0 < ATTR_MIN_FRAMES:
+        return None, "pulled"
+    s0, s1 = frame_state(trk, w0, team), frame_state(trk, i, team)
+    P0, P1 = s0["pos"], s1["pos"]
+    if np.isnan(P0[d_col, 0]) or np.isnan(P1[d_col, 0]):
+        return None, "pulled"
+
+    def shift(cols, skip):
+        ok = [c for c in cols if c != skip and ctx.role.get(trk.player_ids[c]) != "GK"
+              and not np.isnan(P0[c, 0]) and not np.isnan(P1[c, 0])]
+        return (P1[ok].mean(0) - P0[ok].mean(0)) if ok else np.zeros(2)
+
+    disp = (P1[d_col] - P0[d_col]) - shift(s1["dfn"], d_col)            # how he moved, beyond his team's shift
+    E0 = ctx.expected([d_col], "out", s0["ball"], trk.phase[w0], P0)[0]
+    E1 = ctx.expected([d_col], "out", s1["ball"], trk.phase[i], P1)[0]
+    if np.isnan(E0[0]) or np.isnan(E1[0]):
+        return None, "pulled"
+    grow = (P1[d_col] - E1) - (P0[d_col] - E0)                           # how much further from his spot he got
+    if np.linalg.norm(grow) > 1e-6:
+        own = float((P1[d_col] - P0[d_col]) @ grow / (grow @ grow))      # share of that he made himself
+        if own < LEFT_SHARE:
+            return None, "left"
+    seg = trk.pos[w0:i + 1] * s1["sign"]
+    best, best_score, kind = None, 0.0, "pulled"
+    for c in list(cand_cols) + ([carrier_col] if carrier_col is not None else []):
+        if c is None or np.isnan(P0[c, 0]) or np.isnan(P1[c, 0]):
+            continue
+        if c == carrier_col:                                               # pressing: moving toward the ball
+            to = s1["ball"] - P0[d_col]
+            dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
+        else:
+            to = (P1[c] - P0[c]) - shift(s1["att"], c)
+            dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
+        if dist > ATTR_MAX_M:                                             # too far away to be the reason
+            continue
+        cos = float(disp @ to / (np.linalg.norm(disp) * np.linalg.norm(to) + 1e-9))
+        score = max(cos, 0.0) * np.exp(-dist / ATTR_DIST_M)
+        if score > best_score:
+            best, best_score = c, score
+            kind = "ball" if c == carrier_col else "pulled"
+    if best is None:                       # nobody close by moved in a way that explains it
+        return None, "none"
+    return int(trk.player_ids[best]), kind
+
 def team_scene(ctx, tp, i, with_created=True):
     """One frame of a team play, in the attacking frame of the team in possession: every mover active so far, every
     defender a mover has pulled (credited in scoring) with his expected spot, and the space all of those pulls open
@@ -1854,19 +1990,34 @@ def team_scene(ctx, tp, i, with_created=True):
     # Only abnormal movements count as movers: players just moving up with their team are ordinary teammates here
     started = [k for k in tp["members"] if RUNS.at[k, "frame_start"] <= f and bool(RUNS.at[k, "abnormal"])]
     movers = set(int(RUNS.at[k, "player_id"]) for k in started)
-    pulled_by = {}
+    pulled_by, since = {}, {}
     for k in started:
         for d in RUNS.at[k, "dragged_ids"]:
             pulled_by.setdefault(int(d), int(RUNS.at[k, "player_id"]))
+            since[int(d)] = min(since.get(int(d), i), int(trk.idx(int(RUNS.at[k, "frame_start"]))))
     drag_cols = [k for k in st["dfn"] if int(trk.player_ids[k]) in pulled_by
                  and ctx.role.get(trk.player_ids[k]) != "GK" and not np.isnan(P[k, 0])]
+    # Who really pulled each one: the mover whose movement best explains it, the player on the ball (pressing), or
+    # nobody (he didn't track back). The space stays the same; only the credit and the arrows change.
+    kinds = {}
+    if ATTRIBUTE_PULLS:
+        pid_col = {int(trk.player_ids[k]): k for k in st["att"]}
+        cand = [pid_col[m] for m in movers if m in pid_col]
+        car = ball_carrier(st, trk)
+        for k in drag_cols:
+            d = int(trk.player_ids[k])
+            who, kind = attribute_pull(ctx, team, k, cand, since[d], i, pid_col.get(car))
+            kinds[d] = kind
+            if who is not None:
+                pulled_by[d] = who
     exp = ctx.expected(drag_cols, "out", ball, trk.phase[i], P) if drag_cols else np.zeros((0, 2))
     others = np.array([k for k in st["att"] if int(trk.player_ids[k]) not in movers])
     pc = pitch_control(P[others], V[others], P[st["dfn"]], V[st["dfn"]], ball, g.points) if len(others) \
         else np.zeros(len(g.points))
     scene = dict(P=P, att=st["att"], dfn=st["dfn"], ball=ball, pc=pc, movers=movers,
                  drag=[(int(trk.player_ids[k]), exp[n], P[k], pulled_by[int(trk.player_ids[k])])
-                       for n, k in enumerate(drag_cols) if not np.isnan(exp[n, 0])])
+                       for n, k in enumerate(drag_cols) if not np.isnan(exp[n, 0])],
+                 drag_kind={d: kinds.get(d, "pulled") for d in pulled_by})
     if with_created:
         scene["created"] = np.zeros(len(g.points))
         ok = [n for n in range(len(drag_cols)) if not np.isnan(exp[n, 0])]

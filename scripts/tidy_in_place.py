@@ -26,7 +26,7 @@ KEEP_IN = {
     "app/assets": {"space.js", "style.css"},
     "scripts": {"extract_core.py", "get_data.py", "run_all.py", "tidy_in_place.py"},
     "src": {"spacecreation"},
-    "src/spacecreation": {"__init__.py", "core.py", "loader.py", "api.py"},
+    "src/spacecreation": {"__init__.py", "core.py", "loader.py", "api.py", "review.py"},
     "examples": {"quickstart.py"},
     "tests": {"test_core.py", "conftest.py"},
     "docs": {"DEVELOPER_GUIDE.md", "img"},

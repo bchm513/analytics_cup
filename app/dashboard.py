@@ -20,13 +20,14 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from dash import ClientsideFunction, Dash, Input, Output, State, dash_table, dcc, html, no_update
+from dash import ALL, ClientsideFunction, Dash, Input, Output, State, dash_table, dcc, html, no_update
 from dash import ctx as dash_ctx
 
 APP_DIR = Path(__file__).resolve().parent
 ROOT = APP_DIR.parent
 sys.path.insert(0, str(ROOT / "src"))
 from spacecreation import loader  # noqa: E402
+from spacecreation import review  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", default=str(ROOT))
@@ -341,7 +342,7 @@ def precompute_play(idx):
         live = a <= i and (cut is None or i <= cut)
         players, st = players_at(c, i, team)
         exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
-        f = dict(i=i, clock=core.match_clock(trk, i), stage=stage_text(i, a, e, cut, peak),
+        f = dict(i=i, clock=core.match_clock(trk, i), clockf=clock_ff(trk, i), stage=stage_text(i, a, e, cut, peak),
                  poss_ok=bool(core.possession_check(st)),
                  players=players, ball=r2(st["ball"]), runner=r2(sc["runner"]),
                  exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
@@ -357,7 +358,7 @@ def precompute_play(idx):
             drag_ids = [int(trk.player_ids[k]) for k in st["dfn"] if trk.player_ids[k] in dragged
                         and c.role.get(trk.player_ids[k]) != "GK"]
             # [expected x, y, actual x, y, defender, the mover pulling him]
-            f["drag"] = [r2(list(ex) + list(now)) + [pid, int(run.player_id)]
+            f["drag"] = [r2(list(ex) + list(now)) + [pid, *pull_credit(c, run, st, pid, i)]
                          for ex, now, pid in zip(sc["drag_exp"], sc["drag_now"], drag_ids) if not np.isnan(ex[0])]
             gain = np.clip(sc["created"], 0, None) * c.value_grid
             if gain.sum() >= core.LIVE_MIN_FRAC * play["gpeak"]:
@@ -372,7 +373,7 @@ def precompute_play(idx):
                                       y1=round(float(r.ty), 2), share=round(float(r.share), 3),
                                       t=round(float(r.time_s), 1), first=round(float(r.ease), 2),
                                       ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
-                                      contested=bool(r.contested))
+                                      contested=bool(r.contested), risk=getattr(r, "risk", None) or {})
                                  for r in rk.itertuples()]
                     f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
             if i >= peak and vac.get("spot") is not None:
@@ -423,7 +424,7 @@ def precompute_play(idx):
                 start=pos.get(a, 0), runner_path=path, a_pos=pos.get(a, 0), e_pos=pos.get(e, len(idxs) - 1),
                 movement="carry" if run.kind == "carry" else "run", runner=int(run.player_id),
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
-                roles={str(p): str(r) for p, r in core.mins["role"].items()})
+                roles=roles_now(c, idxs[0]))
 
 
 @lru_cache(maxsize=None)
@@ -448,9 +449,14 @@ def clock_of(mid, frame, period):
 # ---------------------------------------------------------------------------------------------------------------------
 # Team plays: every movement by one team in the same moment of play
 # ---------------------------------------------------------------------------------------------------------------------
+def no_corner_mask(R):
+    """Movements during a corner-kick delivery (left out everywhere; the play after the delivery still counts)."""
+    return R["corner"].fillna(False).astype(bool) if "corner" in R else pd.Series(False, index=R.index)
+
+
 @lru_cache(maxsize=32)
 def team_plays_for_match(mid):
-    R = core.RUNS[core.RUNS.match_id == mid]
+    R = core.RUNS[(core.RUNS.match_id == mid) & ~no_corner_mask(core.RUNS)]
     Pm = core.PASSES[core.PASSES.match_id == mid] if len(core.PASSES) else core.PASSES
     return core.build_team_plays(R, Pm)
 
@@ -458,6 +464,60 @@ def team_plays_for_match(mid):
 # Suggestions point into the opened space; contested space is still suggested, flagged as contested
 SUGGEST = dict(core_frac=core.SUGGEST_CORE_FRAC, free_floor=core.SUGGEST_FREE_FLOOR, pockets=True, offside=True,
                exclude_carrier=True)
+
+
+ROLE_LOOKBACK_S = 45     # a player's side is read from where he has been over this long before the play
+SIDE_SWAP_M = 9.16       # ...switched L/R only when he has been at least this far over on the other side
+
+
+def roles_now(c, i0):
+    """Each player's position as he is playing it now: the match-sheet role, with left and right swapped when he has
+    spent the last ROLE_LOOKBACK_S on the other side of the pitch (from his own team's point of view), e.g. a listed
+    LW playing on the right reads "RW (listed LW)". Display only."""
+    trk = c.trk
+    out = {str(p): str(r) for p, r in core.mins["role"].items()}
+    w0 = max(int(i0 - ROLE_LOOKBACK_S * core.FPS), int(np.flatnonzero(trk.period == trk.period[i0])[0]))
+    if i0 - w0 < core.FPS * 5:
+        return out
+    for team in (int(c.meta.home_id), int(c.meta.away_id)):
+        sign = core.frame_state(trk, i0, team)["sign"]          # his own team's attacking frame: left = +y
+        for j in np.flatnonzero(trk.team_ids == team):
+            pid = int(trk.player_ids[j])
+            role = str(c.role.get(pid, "") or "")
+            if len(role) < 2 or role[0] not in "LR" or role == "GK":
+                continue
+            ys = trk.pos[w0:i0 + 1, j, 1] * sign
+            if not np.isfinite(ys).any():
+                continue
+            y = float(np.nanmean(ys))
+            if not np.isfinite(y):
+                continue
+            side = "L" if y > SIDE_SWAP_M else "R" if y < -SIDE_SWAP_M else None
+            if side and side != role[0]:
+                out[str(pid)] = f"{side}{role[1:]} (listed {role})"
+    return out
+
+
+def clock_ff(trk, i):
+    """Match clock with frames: "P2 61:45:07" (period, minutes:seconds:frame at 10 frames a second)."""
+    p = int(trk.period[i])
+    fr = int(trk.frames[i] - trk.frames[trk.period == p].min())
+    secs = fr // core.FPS + (45 * 60 if p == 2 else 0)
+    return f"P{p} {secs // 60:02d}:{secs % 60:02d}:{fr % core.FPS:02d}"
+
+
+def pull_credit(c, run, st, pid, i):
+    """[who pulled him, kind] for one pulled defender in an individual play: the runner, the player on the ball
+    (pressing), or nobody (he didn't track back). Display only: the movement's saved score is unchanged."""
+    trk = c.trk
+    if not core.ATTRIBUTE_PULLS:
+        return [int(run.player_id), "pulled"]
+    col = {int(trk.player_ids[k]): k for k in list(st["att"]) + list(st["dfn"])}
+    car = core.ball_carrier(st, trk)
+    car = car if car != int(run.player_id) else None
+    who, kind = core.attribute_pull(c, int(run.team_id), col[pid], [col[int(run.player_id)]] if int(run.player_id) in col
+                                    else [], int(run.idx_start), i, col.get(car))
+    return [who if who is not None else (int(run.player_id) if kind == "pulled" else 0), kind]
 
 
 def pocket_arrows(ben, P_of):
@@ -470,7 +530,7 @@ def pocket_arrows(ben, P_of):
         x0, y0 = P_of(pk["col"])
         out.append(dict(pid=pk["player_id"], name=str(pk["name"]), x0=round(x0, 2), y0=round(y0, 2),
                         x1=round(pk["tx"], 2), y1=round(pk["ty"], 2), t=round(pk["time_s"], 1),
-                        first=round(pk["ease"], 2), contested=bool(pk["contested"]),
+                        first=round(pk["ease"], 2), contested=bool(pk["contested"]), risk=pk.get("risk", {}),
                         pocket=round(pk["pocket_share"], 2)))
     return out
 
@@ -484,6 +544,8 @@ def precompute_teamplay(mid, k):
     same = np.flatnonzero(trk.period == trk.period[i_start])
     lo = int(max(i_start - core.TEAMPLAY_LEAD_S * core.FPS, same[0]))
     hi = int(min(i_end + core.TEAMPLAY_BUFFER_S * core.FPS, same[-1]))
+    if tp.pass_frame is not None:                              # at least PASS_AFTER_S after the pass
+        hi = int(min(max(hi, int(trk.idx(int(tp.pass_frame))) + core.PASS_AFTER_S * core.FPS), same[-1]))
     lo, hi = core.pad_window(trk, lo, hi, i_start)           # at least MIN_VIEW_S on screen (context only)
     idxs = list(range(lo, hi + 1))
     tpd = dict(team_id=team, match_id=int(mid), members=list(tp.members))
@@ -527,14 +589,15 @@ def precompute_teamplay(mid, k):
                  else "After the play: shown for context, nothing is computed"))
         if live and i < peak:
             stage += f", space peaks in {(peak - i) / core.FPS:.1f} s"
-        f = dict(i=i, clock=core.match_clock(trk, i), stage=stage, players=players, ball=r2(st["ball"]),
+        f = dict(i=i, clock=core.match_clock(trk, i), clockf=clock_ff(trk, i), stage=stage, players=players, ball=r2(st["ball"]),
                  poss_ok=bool(core.possession_check(st)),
                  exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
                       for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)],
                  pc=enc(sc["pc"]), live=bool(live), movers=sorted(sc["movers"]) if live else [])
         if live:
             f["created"] = enc(gains[i], gmax)
-            f["drag"] = [r2([ex[0], ex[1], now[0], now[1]]) + [d, m] for d, ex, now, m in sc["drag"]]
+            f["drag"] = [r2([ex[0], ex[1], now[0], now[1]]) + [d, m, sc.get("drag_kind", {}).get(d, "pulled")]
+                         for d, ex, now, m in sc["drag"]]
             if gains[i].sum() >= core.LIVE_MIN_FRAC * gpeak and gpeak > 0:
                 ben = core.team_play_beneficiaries(c, tpd, i, sc["created"], sc["movers"], scene=sc, **SUGGEST)
                 if ben is not None and ben.get("usable") is not None:
@@ -547,7 +610,7 @@ def precompute_teamplay(mid, k):
                                       y1=round(float(r.ty), 2), share=round(float(r.share), 3),
                                       t=round(float(r.time_s), 1), first=round(float(r.ease), 2),
                                       ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
-                                      contested=bool(r.contested))
+                                      contested=bool(r.contested), risk=getattr(r, "risk", None) or {})
                                  for r in rk.itertuples()]
                     f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
         if pass_row is not None and i_pass is not None and i >= i_pass:
@@ -598,7 +661,7 @@ def precompute_teamplay(mid, k):
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
                 start=pos.get(i_start, 0), paths=paths, runner_path=[], a_pos=0, e_pos=0, movement=None, runner=None,
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
-                roles={str(p): str(r) for p, r in core.mins["role"].items()})
+                roles=roles_now(c, idxs[0]))
 
 
 def precompute_free(mid, i0):
@@ -613,7 +676,7 @@ def precompute_free(mid, i0):
         pc = core.pitch_control(st["pos"][st["att"]], st["vel"][st["att"]], st["pos"][st["dfn"]],
                                 st["vel"][st["dfn"]], st["ball"], g.points)
         exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
-        frames.append(dict(i=i, clock=core.match_clock(trk, i), stage="Free exploration", players=players,
+        frames.append(dict(i=i, clock=core.match_clock(trk, i), clockf=clock_ff(trk, i), stage="Free exploration", players=players,
                            ball=r2(st["ball"]), pc=enc(pc), live=False,
                            exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
                                 for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)]))
@@ -623,7 +686,7 @@ def precompute_free(mid, i0):
                 start=idxs.index(i0) if i0 in idxs else 0, runner_path=[], a_pos=0, e_pos=0, movement=None,
                 runner=None, summary=f"Free exploration of {match_label(mid)} from {core.match_clock(trk, i0)}.",
                 names={str(p): name(p) for p in core.mins.index},
-                roles={str(p): str(r) for p, r in core.mins["role"].items()})
+                roles=roles_now(c, idxs[0]))
 
 
 def reach_for(key, pid):
@@ -758,7 +821,10 @@ smaller matters (0.2 is a lot, 0.01 a little); it is not a probability. Lists sh
 position and phase of play, learned from the other matches. Being pulled is not a mistake: he may be doing his job.
 
 **Pulled.** A defender moving away from that spot, further over time, while nobody covers it, in response to a
-movement that stands out from his team's own shift. Keepers never count, and there is no space behind the keeper.
+movement that stands out from his team's own shift. Keepers never count, and there is no space behind the keeper. The
+line goes to whoever best explains his movement (moving the same way, staying close): a mover, or the player on the
+ball when he was drawn to press it. No line when he simply didn't track back (his spot moved away from him) or when
+no mover nearby explains it.
 
 **Movers.** Players whose movement stands out from their team's shift (black ring). A team play groups one team's
 movers in the same moment.
@@ -768,9 +834,12 @@ faint where nobody can. The star is the best spot, inside the opened space, for 
 smaller star marks the best runner into another separate pocket of opened space. Never suggested: a mover for space
 his own pull opened, the player on the ball, anyone in an offside position, center-backs and keepers.
 
-**Contested.** From the passer's view: a defender can get to the spot before a pass played there now would (the ball
-travels from where it is at 15 m/s). Shown dotted and gray with a hollow star. *Gets there first* is a separate
-number: the runner's chance of beating every defender to the spot.
+**Contested.** Whether a pass played into the spot now would work. Two checks: the **pass's path** (could a
+defender reach a point on it at least 0.5 s before the ball, given where he is and how he's moving?) and the **spot**
+(could a defender get there more than 1.5 s before the receiver can take the ball, counting the time he needs to turn
+if he is running the other way?). Either one makes it contested. The arrow fades from the team's color (open) to gray (contested), changing
+most between 25 and 75 on a 0-100 openness score; contested ones are dotted with a hollow star. Click a star for its
+numbers. *Gets there first* is a separate number: the runner's chance of beating every defender to the spot.
 
 **Where.** The center of the opened space in the opponent's half. Lanes from the attacking team's view: wings
 (beyond the edge of the box), half-spaces (between the box edge and the penalty arc), center. Depths: the middle third
@@ -780,9 +849,13 @@ space is scored); a play's summary gives the center at its peak.
 **Timeline.** Every play is shown for at least 5 seconds; frames outside the movement's own window are context only.
 *Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments.
 
+**Positions** are the match-sheet roles, with left and right swapped when a player has been playing on the other
+side for the last 45 s. **Corner-kick deliveries** are left out; the play that follows still counts.
+
 **Limitations.** Possession comes from SkillCorner's tags; when a defender is closest to the ball a note appears and
 suggestions may be off. Offside is judged from positions at that frame. Team-play totals add each mover's space, so
-two movers pulling the same defender count it twice. Tracking has no ball height.
+two movers pulling the same defender count it twice. Tracking has no ball height, and very occasionally a player isn't
+tracked correctly (a "ghost" passer, for example).
 """
 
 
@@ -800,7 +873,10 @@ app.layout = html.Div(className="shell", children=[
             dcc.Tabs(id="mode", value="team", className="mode-tabs", children=[
                 dcc.Tab(label="Team plays", value="team", className="mode-tab", selected_className="mode-tab--on"),
                 dcc.Tab(label="Individual movements", value="ind", className="mode-tab",
+                        selected_className="mode-tab--on"),
+                dcc.Tab(label="Blind review", value="review", className="mode-tab",
                         selected_className="mode-tab--on")]),
+            html.Div(id="list-filters", children=[
             dcc.Checklist([{"label": "Off-ball runs", "value": "off_ball"}, {"label": "Carries", "value": "carry"}],
                           ["off_ball", "carry"], id="kinds", className="pills"),
             dcc.Checklist([{"label": "Opponent's half", "value": "opp"}, {"label": "Pulled a defender", "value": "drag"},
@@ -811,7 +887,9 @@ app.layout = html.Div(className="shell", children=[
                          className="verify-select"),
             dcc.Dropdown([{"label": lab, "value": k} for k, lab in ZONE_OPTS], None, id="zone", clearable=True,
                          placeholder="Space opened in: any zone", className="verify-select"),
+            ]),
             dcc.Loading(type="circle", color="#1f7a6a", className="list-loading", children=[
+            html.Div(id="list-loading", children=[
             html.Div(id="ind-wrap", children=[
                 dash_table.DataTable(id="plays", page_size=14, sort_action="native",
                                      sort_by=[{"column_id": "clock", "direction": "asc"}],
@@ -845,7 +923,31 @@ app.layout = html.Div(className="shell", children=[
                      "(L/R = the attack's left/right; mid = middle third of the defense's half, final = final third, "
                      "box = penalty box). A play's summary gives the center at its peak.", className="check-key"),
             ]),
-            html.Div(className="jump", children=[
+            ]),
+            html.Div(id="review-wrap", style={"display": "none"}, className="review-wrap", children=[
+                html.Div("Review set", className="slider-label"),
+                dcc.Dropdown(id="review-set", clearable=False, placeholder="No review set yet: draw one below",
+                             className="verify-select"),
+                html.Div(className="review-new", children=[
+                    dcc.Input(id="review-n", type="number", min=5, max=200, step=1, value=30, className="review-n"),
+                    html.Button("Draw a new review set", id="review-new", className="primary"),
+                ]),
+                html.Div(id="review-set-status", className="plays-status"),
+                dash_table.DataTable(id="reviewcases", page_size=15,
+                                     columns=[{"name": "Case", "id": "case_id"}, {"name": "Clock", "id": "clock"},
+                                              {"name": "Player", "id": "player"}, {"name": "Team", "id": "team"},
+                                              {"name": "", "id": "status"}],
+                                     style_cell_conditional=[
+                                         {"if": {"column_id": "case_id"}, "width": "14%"},
+                                         {"if": {"column_id": "clock"}, "width": "22%"},
+                                         {"if": {"column_id": "player"}, "width": "32%"},
+                                         {"if": {"column_id": "team"}, "width": "20%"},
+                                         {"if": {"column_id": "status"}, "width": "12%", "textAlign": "center"}],
+                                     style_as_list_view=True, style_data_conditional=[], **LIST_TABLE_STYLE),
+                html.Div("✓ every question answered · ½ blind questions answered. Cases are shuffled, and nothing "
+                         "about the model shows until you reveal it.", className="check-key"),
+            ]),
+            html.Div(className="jump", id="jump-wrap", children=[
                 html.Label("Go to a moment", htmlFor="clock"),
                 html.Div(className="jump-row", children=[dcc.Input(id="clock", placeholder="P1 12:34"),
                                                          html.Button("Go", id="go")]),
@@ -872,7 +974,11 @@ app.layout = html.Div(className="shell", children=[
                 html.Div(className="jumps", children=[html.Button("Frame 0", id="j-zero"), html.Button("Start", id="j-start"), html.Button("Peak", id="j-peak"),
                                                       html.Button("Prime", id="j-prime"), html.Button("Pass", id="j-pass")]),
             ]),
-            dcc.Slider(id="frame", min=0, max=1, step=1, value=0, marks=None, updatemode="drag", className="timeline"),
+            html.Div(className="timeline-row", children=[
+                dcc.Slider(id="frame", min=0, max=1, step=1, value=0, marks=None, updatemode="drag",
+                           className="timeline"),
+                html.Div(id="clockff", className="clockff", title="Match clock: period, minutes:seconds:frame (10 a second)")]),
+            dcc.Markdown(id="stardetail", className="stardetail"),
             dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
             html.Div(className="moment-wrap", children=[
                 html.H2("Where teammates should go at this moment"),
@@ -880,6 +986,36 @@ app.layout = html.Div(className="shell", children=[
             ]),
         ]),
         html.Aside(className="side", children=[
+            html.Div(id="side-review", style={"display": "none"}, className="review-panel", children=[
+                html.H2("Blind review"),
+                html.Div(id="review-head", className="review-head"),
+                html.Div(className="review-nav", children=[html.Button("← Previous", id="review-prev"),
+                                                           html.Button("Next →", id="review-next")]),
+                html.P("Watch the play first (the model is hidden). Answer the blind questions, then reveal the "
+                       "model and answer the rest. Blind answers lock once you reveal.", className="hint"),
+                html.Div(id="review-qs-blind", className="review-qs"),
+                html.Button("Reveal the model", id="review-reveal", className="primary review-reveal"),
+                html.Div(id="review-qs-revealed", className="review-qs"),
+                dcc.Textarea(id="review-notes", placeholder="Notes (good examples for the video, odd cases…)",
+                             className="review-notes"),
+                html.Div(id="review-saved", className="review-saved"),
+                html.Details(className="review-box", children=[
+                    html.Summary("Results so far"),
+                    html.Button("Update results", id="review-tally"),
+                    dcc.Markdown(id="review-results", className="review-results")]),
+                html.Details(className="review-box", children=[
+                    html.Summary("Edit the checklist"),
+                    html.Div(id="review-editor"),
+                    dcc.Input(id="review-newq", placeholder="New question, answered yes / no / unsure",
+                              className="review-newq", debounce=False),
+                    dcc.RadioItems([{"label": "Blind (before the reveal)", "value": "blind"},
+                                    {"label": "After the reveal", "value": "revealed"}], "revealed",
+                                   id="review-newq-stage", className="review-stage"),
+                    html.Button("Add question", id="review-addq"),
+                    html.P("Deleting a question hides it from the checklist and the results; answers already given "
+                           "stay in each set's answers.csv.", className="hint")]),
+            ]),
+            html.Div(id="side-normal", children=[
             html.H2("This play"),
             dcc.Markdown(id="summary", className="summary"),
             html.H2("Selected player"),
@@ -898,8 +1034,10 @@ app.layout = html.Div(className="shell", children=[
             dcc.Checklist([{"label": "Shade the space inside the contours", "value": "fill"}], ["fill"], id="contour-fill",
                           className="layers"),
             html.P("Click a player on the pitch to follow him. Click him again to let go.", className="hint"),
+            ]),
         ]),
     ]),
+    dcc.Store(id="blind", data=False), dcc.Store(id="review-case"), dcc.Store(id="review-qv", data=0),
     dcc.Store(id="playdata"), dcc.Store(id="selected"), dcc.Store(id="reach"), dcc.Store(id="teamstyles", data=team_styles(match_opts[0]["value"] if match_opts else None)),
     dcc.Interval(id="tick", interval=100, disabled=True),
 ])
@@ -910,7 +1048,7 @@ app.layout = html.Div(className="shell", children=[
 # ---------------------------------------------------------------------------------------------------------------------
 @lru_cache(maxsize=64)
 def plays_for(mid, kinds, filters, verify=None, zone=None):
-    R = core.RUNS[(core.RUNS.match_id == mid) & core.RUNS.kind.isin(kinds)]
+    R = core.RUNS[(core.RUNS.match_id == mid) & core.RUNS.kind.isin(kinds) & ~no_corner_mask(core.RUNS)]
     if zone and "space_lane" in R:
         R = R[[zone_ok(l, d, zone) for l, d in zip(R.space_lane, R.space_depth)]]
     if verify:                                    # verifying: only the known examples, other filters ignored
@@ -1024,6 +1162,171 @@ def load_play(cell, tcell, _go, view, tview, mid, clock):
     return fresh(precompute_play(int(view[cell["row"]]["id"]))), "", None
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Blind review: draw a sample, watch each play with the model hidden, answer the checklist, reveal, answer the rest
+# ---------------------------------------------------------------------------------------------------------------------
+YNU = [{"label": "Yes", "value": "y"}, {"label": "No", "value": "n"}, {"label": "Unsure", "value": "u"}]
+STATUS_MARK = {"done": "✓", "blind": "½", "": ""}
+
+
+def review_clock(mid, frame):
+    trk = CTX.get(int(mid)).trk
+    return core.match_clock(trk, int(trk.idx(int(frame))))
+
+
+@app.callback(Output("list-filters", "style"), Output("list-loading", "style"), Output("review-wrap", "style"),
+              Output("jump-wrap", "style"), Output("side-normal", "style"), Output("side-review", "style"),
+              Output("blind", "data", allow_duplicate=True), Input("mode", "value"), prevent_initial_call="initial_duplicate")
+def review_mode(mode):
+    hide, show = {"display": "none"}, {}
+    if mode == "review":
+        return hide, hide, show, hide, hide, show, no_update
+    return show, show, hide, show, show, hide, False
+
+
+@app.callback(Output("review-set", "options"), Output("review-set", "value"), Output("review-set-status", "children"),
+              Input("mode", "value"), Input("review-new", "n_clicks"), State("review-n", "value"),
+              State("review-set", "value"))
+def review_sets(mode, new, n, current):
+    msg = ""
+    if dash_ctx.triggered_id == "review-new":
+        try:
+            current = review.new_set(core, int(n or 30), clock=review_clock)
+            msg = f"New set {current} drawn from {core.RUNS.match_id.nunique()} matches."
+        except Exception as exc:
+            msg = f"Couldn't draw a set: {exc!r}"
+    sets = review.list_sets(core)
+    if current not in sets:
+        current = sets[0] if sets else None
+    return [{"label": s_, "value": s_} for s_ in sets], current, msg
+
+
+@app.callback(Output("reviewcases", "data"), Input("review-set", "value"), Input("review-saved", "children"))
+def review_list(name, _saved):
+    if not name:
+        return []
+    C = review.cases(core, name)
+    st = review.status(core, name)
+    code = {n_: club_code(t) for t, n_ in core.team_names.items()}
+    return [dict(case_id=r.case_id, clock=r.clock, player=r.player, team=code.get(r.team, r.team),
+                 status=STATUS_MARK.get(st.get(r.case_id, ""), "")) for r in C.itertuples()]
+
+
+@app.callback(Output("playdata", "data", allow_duplicate=True), Output("review-case", "data"),
+              Output("blind", "data", allow_duplicate=True), Output("selected", "data", allow_duplicate=True),
+              Output("load-status", "children", allow_duplicate=True),
+              Input("reviewcases", "active_cell"), Input("review-prev", "n_clicks"), Input("review-next", "n_clicks"),
+              State("reviewcases", "derived_viewport_data"), State("reviewcases", "data"),
+              State("review-case", "data"), State("review-set", "value"), prevent_initial_call=True)
+def review_open(cell, _prev, _next, view, rows, cur, name):
+    if not name or not rows:
+        return (no_update,) * 5
+    ids = [r["case_id"] for r in rows]
+    if dash_ctx.triggered_id == "reviewcases":
+        if not cell or not view or cell["row"] >= len(view):
+            return (no_update,) * 5
+        cid = view[cell["row"]]["case_id"]
+    else:
+        k = ids.index(cur["case_id"]) if cur and cur.get("set") == name and cur["case_id"] in ids else -1
+        k = k - 1 if dash_ctx.triggered_id == "review-prev" else k + 1
+        cid = ids[max(0, min(k, len(ids) - 1))]
+    C = review.cases(core, name).set_index("case_id")
+    idx = review.run_index(core, C.loc[cid].rename(cid))
+    if idx is None:
+        return no_update, no_update, no_update, no_update, f"{cid}: this movement isn't in the current results"
+    revealed = str(review.answers(core, name).at[cid, "revealed"]).lower() == "true"
+    return (fresh(precompute_play(idx)), dict(set=name, case_id=cid, n=len(ids), k=ids.index(cid) + 1),
+            not revealed, None, "")
+
+
+@app.callback(Output("blind", "data", allow_duplicate=True), Input("review-reveal", "n_clicks"),
+              State("review-case", "data"), prevent_initial_call=True)
+def review_reveal(n, cur):
+    if not n or not cur:
+        return no_update
+    review.save_answers(core, cur["set"], cur["case_id"], {"revealed": True})
+    return False
+
+
+@app.callback(Output("review-head", "children"), Output("review-qs-blind", "children"),
+              Output("review-qs-revealed", "children"), Output("review-notes", "value"),
+              Output("review-reveal", "disabled"), Output("review-editor", "children"),
+              Input("review-case", "data"), Input("blind", "data"), Input("review-qv", "data"))
+def review_panel(cur, blind, _qv):
+    qs = review.questions(core)
+    editor = [html.Div(className="review-edit-row", children=[
+        html.Span(("Blind · " if q["stage"] == "blind" else "After · ") + q["text"]),
+        html.Button("Delete", id={"type": "rq-del", "q": q["id"]}, className="review-del")]) for q in qs]
+    if not cur:
+        return "Pick a case from the list.", [], [], "", True, editor
+    a = review.answers(core, cur["set"])
+    row = a.loc[cur["case_id"]] if cur["case_id"] in a.index else {}
+
+    def block(stage, disabled):
+        return [html.Div(className="review-q" + (" review-q--off" if disabled else ""), children=[
+            html.Div(q["text"], className="review-q-text"),
+            dcc.RadioItems(value=(str(row.get(q["id"], "")) or None) if len(row) else None,
+                           id={"type": "rq", "q": q["id"]}, inline=True, className="review-ynu",
+                           inputStyle={"marginRight": "4px"}, labelStyle={"marginRight": "14px"},
+                           options=[dict(o, disabled=disabled) for o in YNU])])
+            for q in qs if (q["stage"] == "blind") == (stage == "blind")]
+
+    head = f"Case {cur['case_id']} · {cur['k']} of {cur['n']}" + ("" if blind else " · model shown")
+    notes = str(row.get("notes", "")) if len(row) else ""
+    return head, block("blind", not blind), block("revealed", blind), notes, not blind, editor
+
+
+@app.callback(Output("review-saved", "children"), Input({"type": "rq", "q": ALL}, "value"),
+              Input("review-notes", "n_blur"), State("review-notes", "value"), State({"type": "rq", "q": ALL}, "id"),
+              State("review-case", "data"), prevent_initial_call=True)
+def review_save(values, _blur, notes, ids, cur):           # notes are saved when you click away from the box
+    if not cur:
+        return no_update
+    vals = {i["q"]: v for i, v in zip(ids, values) if v is not None}
+    if dash_ctx.triggered_id == "review-notes":
+        vals["notes"] = notes or ""
+    if not vals:
+        return no_update
+    review.save_answers(core, cur["set"], cur["case_id"], vals)
+    return f"Saved {time.strftime('%H:%M:%S')}"
+
+
+@app.callback(Output("review-qv", "data"), Output("review-newq", "value"),
+              Input("review-addq", "n_clicks"), Input({"type": "rq-del", "q": ALL}, "n_clicks"),
+              State("review-newq", "value"), State("review-newq-stage", "value"), State("review-qv", "data"),
+              prevent_initial_call=True)
+def review_edit(_add, dels, text, stage, qv):
+    t = dash_ctx.triggered_id
+    if t == "review-addq":
+        if not text or not text.strip():
+            return no_update, no_update
+        review.add_question(core, text, stage)
+        return (qv or 0) + 1, ""
+    if isinstance(t, dict) and t.get("type") == "rq-del" and any(dels):
+        if not dash_ctx.triggered[0]["value"]:
+            return no_update, no_update
+        review.delete_question(core, t["q"])
+        return (qv or 0) + 1, no_update
+    return no_update, no_update
+
+
+@app.callback(Output("review-results", "children"), Input("review-tally", "n_clicks"), State("review-set", "value"),
+              prevent_initial_call=True)
+def review_results(_n, name):
+    if not name:
+        return "No review set yet."
+    _, md = review.tally(core, name)
+    md = md.replace("\n## ", "\n##### ").replace("# Blind review: ", "#### ", 1)
+    return md + f"\n\nSaved to `{(review.root(core) / name / 'summary.md')}`."
+
+
+@app.callback(Output("j-peak", "style"), Output("j-prime", "style"), Output("j-pass", "style"), Input("blind", "data"))
+def review_hide_jumps(blind):
+    s_ = {"display": "none"} if blind else {}
+    return s_, s_, s_
+
+
 @app.callback(Output("reach", "data"), Input("selected", "data"), State("playdata", "data"), prevent_initial_call=True)
 def load_reach(pid, data):
     if pid is None or not data:
@@ -1042,10 +1345,11 @@ app.clientside_callback(ClientsideFunction("space", "render"),
                         Output("player-card", "children"),
                         Input("playdata", "data"), Input("frame", "value"), Input("layers", "value"),
                         Input("items", "value"), Input("vlayers", "value"), Input("selected", "data"),
-                        Input("reach", "data"), Input("contour-alpha", "value"), Input("contour-fill", "value"))
+                        Input("reach", "data"), Input("contour-alpha", "value"), Input("contour-fill", "value"),
+                        Input("blind", "data"))
 app.clientside_callback(ClientsideFunction("space", "legend"), Output("legend", "children"),
                         Input("layers", "value"), Input("items", "value"), Input("selected", "data"),
-                        Input("playdata", "data"))
+                        Input("playdata", "data"), Input("blind", "data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("plays", "style_data_conditional"),
                         Input("plays", "active_cell"), Input("teamstyles", "data"), State("plays", "derived_viewport_data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("teamplays", "style_data_conditional"),
@@ -1058,7 +1362,10 @@ def _team_styles(mid):
 
 app.clientside_callback(ClientsideFunction("space", "timeline"),
                         Output("frame", "max"), Output("frame", "marks"), Output("summary", "children"),
-                        Output("play-title", "children"), Input("playdata", "data"))
+                        Output("play-title", "children"), Output("play-title", "style"), Input("playdata", "data"),
+                        Input("blind", "data"))
+app.clientside_callback(ClientsideFunction("space", "clockff"), Output("clockff", "children"),
+                        Input("frame", "value"), State("playdata", "data"))
 app.clientside_callback(ClientsideFunction("space", "move"), Output("frame", "value"),
                         Input("playdata", "data"), Input("tick", "n_intervals"), Input("back", "n_clicks"),
                         Input("fwd", "n_clicks"), Input("j-zero", "n_clicks"), Input("j-start", "n_clicks"),
@@ -1068,6 +1375,8 @@ app.clientside_callback(ClientsideFunction("space", "move"), Output("frame", "va
 app.clientside_callback(ClientsideFunction("space", "playpause"),
                         Output("tick", "disabled"), Output("play", "children"), Output("tick", "interval"),
                         Input("play", "n_clicks"), Input("speed", "value"), State("tick", "disabled"))
+app.clientside_callback(ClientsideFunction("space", "starInfo"), Output("stardetail", "children"),
+                        Input("pitch", "clickData"), Input("frame", "value"), prevent_initial_call=True)
 app.clientside_callback(ClientsideFunction("space", "select"), Output("selected", "data", allow_duplicate=True),
                         Input("pitch", "clickData"), State("selected", "data"), prevent_initial_call=True)
 
