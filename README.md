@@ -1,58 +1,50 @@
-<!-- DRAFT. The rules require this README in your own words: rewrite it before submitting, keep it under 1,000 words
-and at most two figures or tables, and match it to your video. Fill every [number] from data/outputs/run_comparison/
-report.md and the validation scorecard after the full 20-match run. Delete this comment. -->
-
 # Pulled Out of Position: how off-ball movement creates space
 
 **Analytics Cup 2.0 · Football · Defensive positioning** · SkillCorner A-League 2024/25 tracking, Dynamic Events and
 body pose
 
-When a defender leaves the spot he would otherwise hold, space opens behind him. Most of the time, the reason is a
-teammate of the ball carrier who never touches the ball. This project measures that: for every off-ball movement, how
-far it pulls defenders from where they would have been, how much valuable space that opens, and which teammate could
-use it. An interactive dashboard shows it frame by frame.
+When a defender leaves the spot he would otherwise hold, space opens in the area he left behind. Much of the time, this is a reaction to an offensive player who touches the ball. This project measures the movement of attacking players, mostly off the ball but also the ball carrier's, gauges how those motions pull defenders from where they would have been, how valuable the space is that opens, and which teammates could take advantage of it. An interactive dashboard captures these motions frame by frame.
 
 ## Why
 
-Event data only sees the ball, and run labels only describe the runner. Coaches talk about players who "drag" a
-defender to free a teammate, but that effect is invisible in both. Defensive positioning is the other side of the same
-question: if we know where a defender would have been, we can see when and why he isn't there, without calling it a
-mistake.
+Event data only sees the ball, and run labels only describe the runner, yet the idea of a player who *pulls* a defender to free a teammate is everywhere in football. From pundits on TV to the football analytics community, it is widely discussed but rarely given a number. This project seeks to quanitify that effect by estimating where each defender would have been, measuring the space a movement opens for someone else considering those expected positions, and weighting that space by how dangerous it is, using a value surface fitted to SkillCorner's xThreat.
 
-## How it works
+## From Expected Position to Usable Space
 
-1. **Where defenders would have been.** For each defender, a model learns his usual position relative to his team's
-   block, given where the ball is and the phase of play, from the other matches (never the one being scored).
-2. **Which movements pull them.** A movement counts only if it stands out from its own team's shift, and a defender
-   is credited as pulled only if he moves away from where he would have been, further over time, while nobody covers
-   his spot. Keepers are never part of it, and there is no space behind the keeper.
-3. **How much space it opens.** Pitch control (Fernández & Bornn) with defenders where they are, against defenders
-   where they would have been, weighted by a value surface fitted to SkillCorner's xThreat.
-4. **Who can use it.** For each teammate: space × value × how open it is × whether he gets there first. The result is
-   the "usable space" contour and the green star for the best-placed teammate.
+1. **Where defenders would have been.** To begin, a kernel regression learns the usual position of every defender relative to
+   his team's block, weighted by how close the ball was to where it is now, for each role and phase of play. These positions are learned with a leave-one-out approach, meaning each match is scored by a model trained on the other 19.
+2. **Which movements pull them.** A movement counts only if it stands out from its own team's shift. A defender is considered pulled only if he moves further and further from where he would have been while nobody covers his spot. To be clear, compared to a *run*, which is a SkillCorner label for a specific kind of off-ball action, this project detects *movements*, any player motion that stands out from his team's shift. A movement matches a run when both belong to the same player and their frame windows overlap by at least 30% of their combined length.
+3. **How much space it opens.** A pitch control model, based on Fernández & Bornn's *Wide Open Spaces* work, is run twice. The first run captures defenders where they are and the second captures them where they would have been. The difference of these positions is the space created, weighted by a value surface fitted to SkillCorner's xThreat, so space near goal counts for far more than space in midfield. On the dashboard it is drawn as contour lines, with rings that mass together where more space has opened.
+4. **Who can use it.** For each attacking teammate, every space is scored by its total area, its xThreat, how open it is, and the offensive player's chance of getting there first. Together these form the usable space contour, where a star marks the highest value among all spaces generated. A star marks the best spot for the teammate who gains the most, shown in the attacking team's color when a pass there is open and fading to gray as it becomes contested.
 
 ## Does it hold up?
 
-- **Noise and ordinary movement.** The same model scores random windows: players standing still (noise, [x]%) and
-  random off-ball movement ([y]%).
+- **Noise.** The same model scores random windows. Players standing still are credited with space 2% of the time,
+  so false alarms are rare.
+- **Expected positions.** Defenders sit a median 6.6 m from their expected spot, closer than a simple team-block
+  model (7.2 m) or a role-only model (22.3 m).
+- **Not ordinary play.** Random moments are credited with a pull 6% of the time, real standout movements 22%.
 - **SkillCorner's runs.** Every SkillCorner off-ball run is scored with the same model on SkillCorner's own frames.
-  They create space [a]% of the time, [k]× ordinary movement.
-- **The next pass.** When a pass follows a movement, it goes to the predicted teammate [b]% of the time, against [c]%
-  for a random eligible teammate.
-- **By eye.** A blind review of [n] cases: movement real [r1]%, pulled defenders correct [r2]%.
+  Like for like, they create space 18% of the time, 1.8× ordinary off-ball movement (10%).
+- **Space leads somewhere.** Plays that create space reach the final third 9% more often and end in a shot 2% more
+  often than plays from the same third that don't.
+- **Robust.** Player rankings hold under other thresholds (Spearman 0.70–1.00).
+<!-- TODO: blind review not tallied yet. Fill in or delete:
+- **By eye.** A blind review of [n] cases: movement real [r1]%, pulled defenders correct [r2]%. -->
 
 ![Space created by SkillCorner runs and other off-ball movement](docs/img/space_by_group.png)
-
+ 
 ## What it finds
 
-- Our detector overlaps [98]% of SkillCorner's runs and finds about [7]× as many off-ball movements, mostly
-  jogging-pace (median [3.0] m/s against [4.6] m/s).
-- SkillCorner's runs are the high-yield movements: [12–16]% create space. Ordinary off-ball movement creates space
-  [8–9]% of the time, about [4]× noise. Because there is so much of it, it produces [69]% of all space created.
-- Untagged movements that create the most space are players stretching away from the ball and coming toward it:
-  width and support that pull a defender without being a threat to receive. [Name one clear example.]
-- Where it opens: [share]% of space opens through the center, [share]% in the half-spaces and [share]% wide. [Team]
-  draws space wide at [k]× the league rate; [team] concedes the most in the box. [Players by zone.]
+- Our detector overlaps 99% of SkillCorner's runs and finds about 7× as many off-ball movements, mostly
+  jogging-pace (median 3.1 m/s against 4.7 m/s).
+- SkillCorner's runs are the high-yield movements: 12–18% create space. Ordinary off-ball movement creates space
+  10–11% of the time, about 5× noise. Because there is so much of it, it produces 71% of all space created.
+- Untagged movements that create the most space are players moving away from the ball (26% of all space) and coming
+  toward it (22%): width and support that pull a defender without being a threat to receive. K. Bos (Melbourne
+  Victory, P1 08:07) is a standout: 21 m toward the ball.
+- Where it opens: 72% centered through the middle, 26% in the half-spaces, 2% wide. Sydney FC draw space wide at
+  twice the league rate; Perth Glory concede 2.1× the league rate in the box.
 - Being pulled is not the same as defending badly: the defender is often doing his job by following a threat.
 
 ## The dashboard
