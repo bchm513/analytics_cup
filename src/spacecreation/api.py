@@ -6,7 +6,7 @@
     api.score_movement(1925299, player_id=..., frame_start=..., frame_end=...)   # score any window yourself
     api.top_space_creators(10)
 
-`load` reads what `notebooks/space_creation.ipynb` saved (results, expected-position model, value surface).
+`load` reads what `notebooks/01_pipeline.ipynb` saved (results, expected-position model, value surface).
 `score_movement` runs the full model on any off-ball window: where each defender would have been, which ones the
 movement pulls away (and whether a teammate covers the spot), and the value-weighted space that opens.
 """

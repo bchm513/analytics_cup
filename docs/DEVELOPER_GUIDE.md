@@ -10,14 +10,18 @@ the tuning loop, and troubleshooting. The submission write-up is the top-level `
 ```
 analytics-cup-football/
 ├── notebooks/
-│   ├── space_creation.ipynb   definitions and pipeline: everything the dashboard needs (run first)
-│   ├── space_analysis.ipynb   analysis on top of the defined spaces (reads saved results)
-│   ├── run_comparison.ipynb   SkillCorner's runs vs our space-creator movements
-│   ├── defending.ipynb        the defender's side: who gets pulled, who covers, where space is conceded
-│   └── space_zones.ipynb      where space opens (5 lanes × 3 depths): teams, defenses and players by zone
+│   ├── 01_pipeline.ipynb      definitions and scoring: everything the dashboard needs (run first)
+│   ├── 02_validation.ipynb    every check behind "Does it hold up?", the scorecard, the Verify filter's data
+│   ├── 03_skillcorner_runs.ipynb   SkillCorner's runs vs our space-creator movements
+│   ├── 04_where_space_opens.ipynb  zones (5 lanes × 3 depths), defenses, the space maps (README figure)
+│   └── extras/                earlier exploration, kept on record (not run by run_all.py)
+│       ├── exploration.ipynb  two lenses, pose, run xThreat, leaderboards, case studies (from the old analysis notebook)
+│       └── defending.ipynb    the full defender's-side notebook
 ├── src/spacecreation/
-│   ├── core.py                analysis code, generated from space_creation.ipynb (don't edit by hand)
+│   ├── core.py                analysis code, generated from 01_pipeline.ipynb (don't edit by hand)
 │   ├── loader.py              loads the notebook's cached outputs into core
+│   ├── review.py              the blind review tab: review sets, answers, tallies
+│   ├── figures.py             the README's space-map figure
 │   └── api.py                 small public API: load, movements, top_space_creators, score_movement
 ├── app/
 │   ├── dashboard.py           the interactive dashboard (Dash + Plotly)
@@ -43,6 +47,19 @@ analytics-cup-football/
 └── LICENSE.md
 ```
 
+**Reorganized on 1 Dec 2026** (no logic changed; `core.py` came out identical apart from its header line):
+
+| Old notebook | Now |
+|---|---|
+| `space_creation.ipynb` | `01_pipeline.ipynb` |
+| `space_analysis.ipynb` | `02_validation.ipynb` (old sections 5 and 9, now 2 and 3); the other sections moved to `extras/exploration.ipynb`, except the GIF blind review (old 8), which the dashboard's Blind review tab replaced |
+| `run_comparison.ipynb` | `03_skillcorner_runs.ipynb` |
+| `space_zones.ipynb` | `04_where_space_opens.ipynb` (with the defending team table added as section 4) |
+| `defending.ipynb` | `extras/defending.ipynb` |
+
+Output folders kept their names (`data/outputs/run_comparison/`, `figures/zones/` and so on), so nothing already
+saved needs moving.
+
 ---
 
 ## Setup (once)
@@ -58,7 +75,7 @@ python scripts/get_data.py --pose
 This clones SkillCorner's open data into `data/opendata`, pulls the tracking files with Git LFS, and (with `--pose`)
 downloads the two body-pose matches from Hugging Face. Each `matches/<id>/<id>_tracking_extrapolated.jsonl` should be
 around 100 MB; a file of about 130 bytes is only an LFS pointer, and the script tells you if any are left. Without the
-pose files the analysis notebook falls back to the 12-second sample.
+pose files `extras/exploration.ipynb` falls back to the 12-second sample.
 
 ### 2. Environment
 
@@ -102,7 +119,7 @@ The versions there are pinned (numpy below 2) so they work together.
 
 ```
 python scripts\run_all.py --quick     # two pose matches, separate folders (data/quick), ~15 min, opens the dashboard
-python scripts\run_all.py             # all matches: scoring, validation, comparison, defending, zones (several hours)
+python scripts\run_all.py             # all matches: 01 → 02 → 03 → 04 (several hours on a rescore)
 python scripts\run_all.py --skip-analysis   # all matches, scoring only, then the dashboard
 ```
 
@@ -118,10 +135,10 @@ From the Anaconda Prompt, in the project folder (keep the quotes; the path has s
 cd "C:\path\to\analytics-cup-football"
 ```
 
-**1. Definitions notebook** (all the scoring; 30–45 min on a rescore, a few minutes when cached)
+**1. Pipeline** (all the scoring; 30–45 min on a rescore, a few minutes when cached)
 
 ```
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\space_creation.ipynb
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\01_pipeline.ipynb
 ```
 
 **2. Sync the dashboard's code with the notebook**
@@ -130,28 +147,22 @@ jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeou
 python scripts\extract_core.py
 ```
 
-**3. Analysis notebook** (reads saved results; nothing is recomputed)
+**3. Validation** (reads saved results; the per-match validation pass is cached by pipeline version)
 
 ```
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\space_analysis.ipynb
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\02_validation.ipynb
 ```
 
-**3b. Run comparison** (optional; scores every SkillCorner run with the same space model, cached match by match)
+**3b. SkillCorner runs** (scores every SkillCorner run with the same space model, cached match by match)
 
 ```
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\run_comparison.ipynb
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\03_skillcorner_runs.ipynb
 ```
 
-**3c. Defending** (seconds; reads saved results)
+**3c. Where space opens** (seconds; reads saved results; writes the README's space map)
 
 ```
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\defending.ipynb
-```
-
-**3d. Zones** (seconds; reads saved results)
-
-```
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\space_zones.ipynb
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\04_where_space_opens.ipynb
 ```
 
 **4. Dashboard**
@@ -169,7 +180,7 @@ the nbconvert commands to keep going past a failing cell.
 
 ## The notebooks
 
-**`space_creation.ipynb` (definitions)**
+**`01_pipeline.ipynb` (definitions and scoring)**
 
 | Section | What it does |
 |---|---|
@@ -184,24 +195,18 @@ the nbconvert commands to keep going past a failing cell.
 | 12 | Taxonomy; saves `data/outputs/runs_enriched.pkl` |
 | 13 | Shared helpers (definitions only): beneficiaries, scenes, team plays, lens overlap |
 
-**`space_analysis.ipynb` (analysis on top)**
+**`02_validation.ipynb` (does it hold up?)**
 
 | Section | What it does |
 |---|---|
-| 1 | Setup and review settings (`REVIEW_NAME`, `REBUILD_REVIEW`) |
-| 2 | Designed vs real space; what works against which defensive phase |
-| 3 | Body orientation (pose) |
-| 4 | Space created vs SkillCorner run xThreat: agreement vs pure decoys (`figures/xthreat/`) |
-| 5 | Validation: does the ball go to the predicted runner, agreement with SkillCorner (passing options, runs, dangerous runs, line flags), pass and possession outcomes, expected-spot accuracy vs baselines, placebo moments, split-half stability, threshold sensitivity |
-| 6 | Leaderboards and team comparison |
-| 7 | Case studies, showcase and "more like this" (`figures/cases/`, `figures/showcase/`) |
-| 8 | Blind review sample and scoring, with Cohen's kappa when a second reviewer fills `review_sheet_reviewer2.csv` |
-| 9 | Validation scorecard (`data/outputs/validation_scorecard.csv` and `validation_scorecard_<version>.csv`, `figures/validation/scorecard.png`) and the per-movement checks the dashboard reads (`data/outputs/validation_runs.pkl`) |
+| 1 | Setup |
+| 2 | Checks: 2.1 run detection vs SkillCorner; 2.2 the per-match validation pass (cached); 2.3 next-pass test; 2.4 SkillCorner passing options; 2.5 pass outcomes; 2.6 defensive-line flags; 2.7 possession outcomes; 2.8 expected-spot accuracy vs baselines; 2.9 placebo moments; 2.10 split-half stability; 2.11 threshold sensitivity; 2.12 other checks against SkillCorner |
+| 3 | Validation scorecard (`data/outputs/validation_scorecard.csv` and `validation_scorecard_<version>.csv`, `figures/validation/scorecard.png`) and the per-movement checks the dashboard reads (`data/outputs/validation_runs.pkl`), including verdicts from every set in the Blind review tab. The scorecard's blind-review row uses only the final review set: set `FINAL_REVIEW` to its name; until then it reads "pending final review" |
 
-The validation section's heavy pass (one scene per movement at its next pass, plus placebo and sensitivity reruns) is
-cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUILD = True` in Section 5.2 to redo it.
+The heavy pass (one scene per movement at its next pass, plus placebo and sensitivity reruns) is cached in
+`data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUILD = True` in 2.2 to redo it.
 
-**`run_comparison.ipynb` (SkillCorner runs vs space-creator movements)**
+**`03_skillcorner_runs.ipynb` (SkillCorner runs vs space-creator movements)**
 
 | Section | What it does |
 |---|---|
@@ -213,17 +218,7 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
 | 4 | Space created against a noise floor: random windows (and players standing still) scored by the same model |
 | 6–7 | Top untagged examples to check in the dashboard, and the full write-up in `data/outputs/run_comparison/report.md` (tables as CSVs, figures in `figures/run_comparison/`) |
 
-**`defending.ipynb` (the defender's side)**
-
-| Section | What it does |
-|---|---|
-| 2 | Teams: defenders pulled per 30 min of opponent possession, share of pulls covered by a teammate, space conceded |
-| 3 | Where space is conceded: center, half-spaces, wide (both sides folded); middle third of the defense's half, final third, penalty box |
-| 4 | Which defenders are left exposed, by player (per 30 min defending) and by position |
-| 5 | Which movement types pull defenders, how often they're covered, and which positions they expose |
-| 6 | `data/outputs/defending/summary.md`, CSVs, figures in `figures/defending/` |
-
-**`space_zones.ipynb` (where space opens)**
+**`04_where_space_opens.ipynb` (where space opens)**
 
 Each movement is placed where the **center of the space it opens** in the opponent's half lies: one of **5 lanes**
 from the attacking team's point of view (left wing, left half-space, center, right half-space, right wing; edges at
@@ -238,9 +233,18 @@ pitch when space opens on both sides, so center is the most common lane.
 |---|---|
 | 2 | Teams: space created per 30 min with the ball by lane and depth, and an index against the league (1.0 = average) |
 | 3 | Defenses: the same for space conceded per 30 min without the ball |
-| 4 | Players: top 10 for wide, half-spaces, center, penalty box, final third or box (per 30 min; at least 90 min with the ball, 20 in quick mode) |
-| 5 | Which movement types open space in which lane, and how much of it reaches the box |
-| 6 | `data/outputs/zones/summary.md`, CSVs, heatmaps in `figures/zones/` |
+| 4 | Defenses: defenders pulled per 30 min of opponent possession, share of pulls covered by a teammate, space conceded (from the old defending notebook; `data/outputs/zones/defenses_pulled_covered.csv`) |
+| 5 | Players: top 10 for wide, half-spaces, center, penalty box, final third or box (per 30 min; at least 90 min with the ball, 20 in quick mode) |
+| 6 | Which movement types open space in which lane, and how much of it reaches the box |
+| 7 | Space maps: the README figure (`docs/img/space_map.png`) and the defenses' version, see *Space maps* below |
+| 8 | `data/outputs/zones/summary.md`, CSVs, heatmaps in `figures/zones/` |
+
+**`extras/` (on record, not run by `run_all.py`)**
+
+- `exploration.ipynb`: sections moved out of the old `space_analysis.ipynb` on 1 Dec 2026, unchanged apart from their
+  headings (each notes its old section): two lenses (old 2), pose (old 3), run xThreat (old 4), leaderboards (old 6),
+  case studies and the showcase finder (old 7), next steps (old 10). The old GIF blind review (old 8) was dropped.
+- `defending.ipynb`: the old defending notebook, whole (its section 2 also lives in `04`, section 4).
 
 **Using the code as a package**
 
@@ -331,7 +335,7 @@ pytest
   missed) the predicted runner, predicted runner was a SkillCorner passing option, in the blind review, or the blind
   review disagreed with the model. While verifying, the other filters are ignored. *This play* lists the checks, and two *Verify* layers draw
   SkillCorner's own run (dotted arrow) and its passing options (amber diamonds). The next-pass and review checks need
-  the analysis notebook's Section 9 to have run (`validation_runs.pkl`); restart the dashboard afterwards.
+  `02_validation.ipynb` Section 3 to have run (`validation_runs.pkl`); restart the dashboard afterwards.
 
 ---
 
@@ -347,7 +351,7 @@ without a movement selected.
 
 ## Settings and caching
 
-The main settings are in Section 1 of `space_creation.ipynb`.
+The main settings are in Section 1 of `01_pipeline.ipynb`.
 
 | Setting | Current | Meaning |
 |---|---|---|
@@ -370,7 +374,7 @@ affect the visuals and need no rescore.
 | Visuals, beneficiary weights, taxonomy | Run the notebook (cached, minutes), `extract_core.py`, restart the dashboard |
 | Run speed, drag rules, scoring code | `RERUN_PIPELINE = True` once (or a new `PIPELINE_VERSION`), then as above |
 | Expected positions, roles, phases, match list | `REBUILD_BASELINE = True` and `RERUN_PIPELINE = True` once |
-| New blind-review sample | A new `REVIEW_NAME` in the analysis notebook (keeps the old answers) |
+| New blind-review sample | *Draw a new review set* in the dashboard's Blind review tab (keeps the old sets) |
 
 Set the switches back to `False` afterwards. Restarting the kernel is safe: everything slow is cached on disk.
 `MATCH_IDS = [1925299, 1996435]` runs only the pose games as a quick test; the baseline is then fitted on one other
@@ -381,15 +385,15 @@ game only, so use all 20 matches for real results.
 ## Improving the model with the validation loop
 
 From here on, changes to run detection and space creation are judged against the validation scorecard
-(`space_analysis.ipynb`, Sections 5 and 9) instead of by eye alone. One iteration:
+(`02_validation.ipynb`, Sections 2 and 3) instead of by eye alone. One iteration:
 
-1. **Change one thing** in `space_creation.ipynb` (a threshold in Section 1, a rule in Sections 7–8) and give it a new
+1. **Change one thing** in `01_pipeline.ipynb` (a threshold in Section 1, a rule in Sections 7–8) and give it a new
    `PIPELINE_VERSION` (`"v7"`, `"v8"`, ...). The version keeps each attempt's results and scorecard separate, so
    nothing is overwritten and you can go back.
-2. **Rescore:** run the definitions notebook (a new version rescores on its own), then **always**
-   `python scripts\extract_core.py`. Everything else (dashboard, analysis notebooks, their caches) reads settings
+2. **Rescore:** run `01_pipeline.ipynb` (a new version rescores on its own), then **always**
+   `python scripts\extract_core.py`. Everything else (dashboard, the other notebooks, their caches) reads settings
    from `core.py`; skipping this step mixes new movements with old settings and old caches.
-3. **Validate:** run the analysis notebook. A new version builds its own validation cache
+3. **Validate:** run `02_validation.ipynb`. A new version builds its own validation cache
    (`validation_pass_<version>.pkl`) and writes `validation_scorecard_<version>.csv`.
 4. **Compare** the scorecards side by side:
    ```
@@ -466,14 +470,14 @@ on the right reads "RW (listed LW)". Display only for now; the expected-position
 
 ## How strict a movement has to be
 
-`RUN_PRESET` in `space_creation.ipynb` switches what counts as a movement:
+`RUN_PRESET` in `01_pipeline.ipynb` switches what counts as a movement:
 - `"broad"` (default, the v8 results): at least 5 mph (2.24 m/s) for 0.7 s, at least 3 m from the ball.
 - `"strict"`: closer to SkillCorner's runs without matching them: at least about 7.8 mph (3.5 m/s) for 1.0 s,
   covering at least 5 m in a straight line.
 The preset is added to `PIPELINE_VERSION` ("v8-strict"), so each keeps its own per-match results. To use strict,
-set it, rerun `space_creation.ipynb` (a full rescore, several hours), then `extract_core.py` and the other notebooks.
+set it, rerun `01_pipeline.ipynb` (a full rescore, several hours), then `extract_core.py` and the other notebooks.
 To go back, set `"broad"` and rerun the same steps: the broad per-match results are still cached, so
-`space_creation.ipynb` takes minutes, not hours. The dashboard and reports always show whichever preset ran last.
+`01_pipeline.ipynb` takes minutes, not hours. The dashboard and reports always show whichever preset ran last.
 
 ## Set pieces and settled possession
 
@@ -532,6 +536,23 @@ included) after the nearest defender. About half of suggestions are contested.
 *Who controls the pitch* is a soft spray in each team's color: five strokes from wide and very faint to narrow and
 stronger, so it fades toward its edges, rather than a thin line.
 
+## No-contours note
+
+When a play has no contours, a note above the pitch says why: the model credits no pulled defender, or it credits
+pulled defenders but no space a teammate could use, or space opened that nobody could reach in time (faint lines
+only). It also says when contours start early because the window is short, and when the mover is on camera in under
+half the frames. In blind review the note stays hidden until you reveal the model. Code: `contour_notice` in
+`app/dashboard.py`.
+
+## Space maps (README figure)
+
+`src/spacecreation/figures.py` draws where space opens on the pitch: a large league map (space per 30 minutes with
+the ball, from each movement's value-weighted map of opened space in the opponent's half) and one small map per team
+showing where its space opens compared with the league (orange more, purple less), with its volume against the league
+average. `04_where_space_opens.ipynb` section 7 draws it for attacking teams and for defenses (`figures/zones/space_map_*.png`)
+and, with all matches loaded, copies the team version to `docs/img/space_map.png` for the README. Set pieces are left
+out; every team is shown, with its number of matches (most play about three of the 20).
+
 ## Timeline
 
 Plays show at least `MIN_VIEW_S` (5 s) and at least `PASS_AFTER_S` (2 s) after the pass; the box beside the timeline
@@ -571,7 +592,11 @@ after it are padding for viewing only.
 
 ## Review findings
 
-Pooled over both blind review sets (60 cases, pipeline v8; "unsure" left out, 95% intervals):
+**Development reviews, not the reported accuracy.** These sets are feedback for tuning the model. The accuracy in the
+README comes only from one large final blind review of the frozen model (planned at about 5–10% of all plays, drawn
+at random), so the README's "By eye" line holds placeholders until then.
+
+Pooled over both development review sets (60 cases, pipeline v8; "unsure" left out, 95% intervals):
 
 | question | answered | yes |
 |---|---|---|

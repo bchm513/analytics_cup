@@ -32,7 +32,7 @@ Event data only sees the ball, and run labels only describe the runner, yet the 
 - **By eye.** A blind review of 60 cases: movement real 96%, pulled defenders correct 90%.
 **TEMPORARY NEED TO UPDATE ONCE MODEL IS TWEAKED**
 
-![Space created by SkillCorner runs and other off-ball movement](docs/img/space_by_group.png)
+![Space created by SkillCorner runs and other off-ball movement](docs/img/space_map.png)
 **TEMPORARY NEED TO UPDATE**
  
 ## What it finds

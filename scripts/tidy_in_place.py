@@ -4,7 +4,7 @@
     python scripts/tidy_in_place.py            # dry run: shows what would move
     python scripts/tidy_in_place.py --apply    # move it
 
-Kept: the code (app/, src/, scripts/, examples/, tests/, the five notebooks), docs/, README.md, LICENSE.md,
+Kept: the code (app/, src/, scripts/, examples/, tests/, the four numbered notebooks and notebooks/extras/), docs/, README.md, LICENSE.md,
 requirements.txt, pyproject.toml, .gitignore, git and environment folders, data/ (minus results from older pipeline versions) and figures/ (generated,
 ignored by git; holds your blind-review answers).
 """
@@ -20,13 +20,14 @@ ROOT = Path(__file__).resolve().parents[1]
 KEEP_TOP = {"app", "src", "scripts", "notebooks", "docs", "data", "figures", "examples", "tests", "README.md",
             "LICENSE.md", "requirements.txt", "pyproject.toml", ".gitignore", ".git", ".github", ".venv", "venv", ".vscode", "_archive"}
 KEEP_IN = {
-    "notebooks": {"space_creation.ipynb", "space_analysis.ipynb", "run_comparison.ipynb", "defending.ipynb",
-                  "space_zones.ipynb"},
+    "notebooks": {"01_pipeline.ipynb", "02_validation.ipynb", "03_skillcorner_runs.ipynb", "04_where_space_opens.ipynb",
+                  "extras"},
+    "notebooks/extras": {"exploration.ipynb", "defending.ipynb"},
     "app": {"dashboard.py", "assets"},
     "app/assets": {"space.js", "style.css"},
     "scripts": {"extract_core.py", "get_data.py", "run_all.py", "tidy_in_place.py"},
     "src": {"spacecreation"},
-    "src/spacecreation": {"__init__.py", "core.py", "loader.py", "api.py", "review.py"},
+    "src/spacecreation": {"__init__.py", "core.py", "loader.py", "api.py", "review.py", "figures.py"},
     "examples": {"quickstart.py"},
     "tests": {"test_core.py", "conftest.py"},
     "docs": {"DEVELOPER_GUIDE.md", "img"},

@@ -7,7 +7,7 @@ from pathlib import Path
 import nbformat
 
 ROOT = Path(__file__).resolve().parents[1]
-NB = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "notebooks" / "space_creation.ipynb"
+NB = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "notebooks" / "01_pipeline.ipynb"
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "src" / "spacecreation" / "core.py"
 nb = nbformat.read(NB, 4)
 SKIP_NAMES = {"MATCH_IDS", "ROOT", "DATA_DIR", "CACHE_DIR", "FIG_DIR", "OUT_DIR", "REVIEW_DIR", "SHEET", "BUILD_REVIEW",
@@ -57,7 +57,7 @@ for c in nb.cells:
             if names and all(n.isupper() or n.startswith("_") is False and n.upper() == n for n in names) \
                     and not set(names) & SKIP_NAMES and safe_value(node.value):
                 out.append(seg); consts.update(names)
-header = '''"""Space-creation analysis core — generated from notebooks/space_creation.ipynb by scripts/extract_core.py.
+header = '''"""Space-creation analysis core — generated from notebooks/01_pipeline.ipynb by scripts/extract_core.py.
 Do not edit by hand: change the notebook and regenerate. Module-level data (metas, events_all, mins, ep, RUNS, ...)
 is filled in by spacecreation.loader.init()."""
 '''

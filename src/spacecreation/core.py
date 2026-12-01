@@ -1,4 +1,4 @@
-"""Space-creation analysis core — generated from notebooks/space_creation.ipynb by scripts/extract_core.py.
+"""Space-creation analysis core — generated from notebooks/01_pipeline.ipynb by scripts/extract_core.py.
 Do not edit by hand: change the notebook and regenerate. Module-level data (metas, events_all, mins, ep, RUNS, ...)
 is filled in by spacecreation.loader.init()."""
 from __future__ import annotations

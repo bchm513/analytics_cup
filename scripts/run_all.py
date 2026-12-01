@@ -1,7 +1,7 @@
 """Run the whole project in order, from the project folder.
 
     python scripts/run_all.py --quick          # the two pose matches only (about 10-20 min), then open the dashboard
-    python scripts/run_all.py                  # all matches: scoring, validation, comparison, defending, zones (hours)
+    python scripts/run_all.py                  # all matches: 01 pipeline, 02 validation, 03 SkillCorner runs, 04 zones (hours)
     python scripts/run_all.py --skip-analysis  # all matches, scoring only, then the dashboard
     python scripts/run_all.py --no-dashboard   # don't start the dashboard at the end
 
@@ -51,7 +51,7 @@ def run_notebook(name, out_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="only the two pose matches, in separate folders")
-    ap.add_argument("--skip-analysis", action="store_true", help="scoring only (no validation, comparison, defending, zones)")
+    ap.add_argument("--skip-analysis", action="store_true", help="scoring only (01_pipeline; no 02-04)")
     ap.add_argument("--no-dashboard", action="store_true")
     a = ap.parse_args()
     if a.quick:                                 # the notebooks' kernels inherit this
@@ -64,10 +64,11 @@ def main():
         sys.exit("No data yet: run `python scripts/get_data.py --pose` first.")
 
     t0 = time.time()
-    run_notebook("space_creation.ipynb", out)
+    run_notebook("01_pipeline.ipynb", out)
     subprocess.run([sys.executable, str(ROOT / "scripts" / "extract_core.py")], check=True)
-    steps = (["defending.ipynb", "space_zones.ipynb"] if a.quick else
-             ["space_analysis.ipynb", "run_comparison.ipynb", "defending.ipynb", "space_zones.ipynb"])
+    # notebooks/extras/ is a record of earlier exploration and isn't run here
+    steps = (["04_where_space_opens.ipynb"] if a.quick else
+             ["02_validation.ipynb", "03_skillcorner_runs.ipynb", "04_where_space_opens.ipynb"])
     if not a.skip_analysis:
         for name in steps:
             run_notebook(name, out)

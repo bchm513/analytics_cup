@@ -3,7 +3,7 @@
     from spacecreation import loader
     core = loader.init("path/to/analytics-cup-football")
 
-Needs one full run of notebooks/space_creation.ipynb first (it writes data/cache/expected_positions.pkl and
+Needs one full run of notebooks/01_pipeline.ipynb first (it writes data/cache/expected_positions.pkl and
 data/outputs/runs_enriched.pkl, results_<id>.pkl, passes.csv).
 """
 from __future__ import annotations
@@ -187,8 +187,8 @@ def play_flags(runs: pd.DataFrame) -> pd.DataFrame:
 
 
 def check_version(out: Path):
-    """Warn when core.py is older than the saved results: the definitions notebook was rerun with new settings but
-    scripts/extract_core.py wasn't, so anything reading core (dashboard, analysis notebooks) has stale settings."""
+    """Warn when core.py is older than the saved results: 01_pipeline.ipynb was rerun with new settings but
+    scripts/extract_core.py wasn't, so anything reading core (dashboard, the other notebooks) has stale settings."""
     import re
     import warnings
     files = sorted(out.glob("results_*_*.pkl"), key=lambda f: f.stat().st_mtime)
@@ -198,7 +198,7 @@ def check_version(out: Path):
     newest = m.group(1) if m else None
     if newest and newest != core.PIPELINE_VERSION:
         msg = (f"core.py says PIPELINE_VERSION = {core.PIPELINE_VERSION!r}, but the newest saved results are "
-               f"{newest!r}. Run `python scripts/extract_core.py` so core.py matches the definitions notebook, then "
+               f"{newest!r}. Run `python scripts/extract_core.py` so core.py matches 01_pipeline.ipynb, then "
                f"restart this kernel (or the dashboard).")
         print("WARNING: " + msg)
         warnings.warn(msg, stacklevel=3)

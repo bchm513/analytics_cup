@@ -44,8 +44,8 @@ PLAYS: dict = {}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Known examples to verify against: SkillCorner's own labels (always available) and, once the analysis notebook's
-# validation section has run, the next-pass test, passing-option check and blind-review verdicts
+# Known examples to verify against: SkillCorner's own labels (always available) and, once 02_validation.ipynb
+# has run, the next-pass test, passing-option check and blind-review verdicts
 # (data/outputs/validation_runs.pkl).
 # ---------------------------------------------------------------------------------------------------------------------
 def load_verify():
@@ -161,7 +161,7 @@ def verify_lines(run):
     elif run.kind == "off_ball":
         out.append("SkillCorner: not tagged as a run")
     if not HAS_VALIDATION:
-        out.append("Next-pass and review checks: run the analysis notebook's validation section")
+        out.append("Next-pass and review checks: run notebooks/02_validation.ipynb")
         return out
     if v.get("has_pass") in (True, 1) and pd.notna(v.get("receiver")):
         rec = name(int(v.receiver))
@@ -327,6 +327,26 @@ def stage_text(i, a, e, cut, peak):
 CONTOUR_LEAD_S = 2.0   # see precompute_play: how far before the start to look for space in short windows
 
 
+def contour_notice(n_dragged, has_space, has_usable, lead=False, detected=None, team=False):
+    """A note above the pitch saying why a play has no (or only faint) contours, so it isn't mistaken for a bug."""
+    what = "team play" if team else "movement"
+    notes = []
+    if n_dragged <= 0:
+        notes.append(f"**No contours:** the model doesn't credit this {what} with pulling a defender, so there is no "
+                     "space or suggestion to show.")
+    elif not has_space:
+        notes.append(f"**No contours:** the model credits {n_dragged} pulled defender{'s' if n_dragged != 1 else ''}, "
+                     "but no space opened that a teammate could use.")
+    elif not has_usable:
+        notes.append("**Faint lines only:** space opened, but no teammate could get there in time, so there is no "
+                     "usable-space contour or suggestion.")
+    if lead and has_space:
+        notes.append("Contours start before the movement because its window is short.")
+    if detected is not None and detected == detected and detected < 0.5:
+        notes.append(f"Tracking is patchy here: the mover is on camera in {detected:.0%} of frames.")
+    return " ".join(notes) or None
+
+
 def precompute_play(idx):
     play = analyse_play(idx)
     run, ov, vac, pinfo = play["run"], play["ov"], play["vac"], play["pinfo"]
@@ -394,7 +414,9 @@ def precompute_play(idx):
     frames, usable, has_space = build(a)
     # contours are required: a credited movement whose own window shows no space (a short window) is drawn from up to
     # CONTOUR_LEAD_S before its start, only for such movements
+    lead = False
     if not has_space and int(run.n_dragged) > 0:
+        lead = True
         frames, usable, has_space = build(max(idxs[0], a - int(CONTOUR_LEAD_S * core.FPS)))
 
     umax = max((float(u.max()) for u in usable.values()), default=0.0)     # usable space, scaled to this play's peak
@@ -438,7 +460,9 @@ def precompute_play(idx):
                 window_end=pos.get(e), start=pos.get(a, 0), runner_path=path, a_pos=pos.get(a, 0), e_pos=pos.get(e, len(idxs) - 1),
                 movement="carry" if run.kind == "carry" else "run", runner=int(run.player_id),
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
-                roles=roles_now(c, idxs[0]))
+                roles=roles_now(c, idxs[0]),
+                notice=contour_notice(int(run.n_dragged), has_space, umax > 0, lead,
+                                      float(run.runner_detected) if pd.notna(run.runner_detected) else None))
 
 
 @lru_cache(maxsize=None)
@@ -677,7 +701,8 @@ def precompute_teamplay(mid, k):
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
                 window_end=pos.get(i_end), start=pos.get(i_start, 0), paths=paths, runner_path=[], a_pos=0, e_pos=0, movement=None, runner=None,
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
-                roles=roles_now(c, idxs[0]))
+                roles=roles_now(c, idxs[0]),
+                notice=contour_notice(n_pulled, gpeak > 0, umax > 0, team=True))
 
 
 def precompute_free(mid, i0):
@@ -982,6 +1007,7 @@ app.layout = html.Div(className="shell", children=[
                 html.Div(id="play-title", className="play-title", children="Pick a play from the list"),
                 html.Div(id="frame-title", className="frame-title"),
             ]),
+            dcc.Markdown(id="play-notice", className="play-notice", style={"display": "none"}),
             html.Div(className="pitch-wrap", children=[
                 dcc.Graph(id="pitch", className="pitch", config=dict(displaylogo=False, scrollZoom=False,
                                                                       modeBarButtonsToRemove=["select2d", "lasso2d"])),
@@ -1414,6 +1440,9 @@ def _team_styles(mid):
 app.clientside_callback(ClientsideFunction("space", "timeline"),
                         Output("frame", "max"), Output("frame", "marks"), Output("summary", "children"),
                         Output("play-title", "children"), Output("play-title", "style"), Input("playdata", "data"),
+                        Input("blind", "data"))
+app.clientside_callback(ClientsideFunction("space", "notice"),
+                        Output("play-notice", "children"), Output("play-notice", "style"), Input("playdata", "data"),
                         Input("blind", "data"))
 app.clientside_callback(ClientsideFunction("space", "clockff"), Output("clockff", "children"),
                         Input("frame", "value"), State("playdata", "data"))

@@ -1,5 +1,6 @@
-The README's two figures go here (both are generated from your own run):
+The README's two figures go here:
 
-- `space_by_group.png`: copy `figures/run_comparison/space_by_group.png` after running `notebooks/run_comparison.ipynb`.
+- `space_map.png`: written automatically by `notebooks/04_where_space_opens.ipynb` (section 7) when all matches are
+  loaded (`python scripts/run_all.py` runs it). Quick mode leaves it alone.
 - `dashboard.png`: a screenshot of the dashboard on a good example (usable-space contours, a pulled defender and the
-  green star), e.g. one of the top examples in `data/outputs/run_comparison/report.md`.
+  star), e.g. the Brisbane FC team play at P2 61:45.
