@@ -106,45 +106,83 @@ def space_zones(runs: pd.DataFrame) -> pd.DataFrame:
     return runs
 
 
-CORNER_FALLBACK_S = 6.0   # a corner with no set-play phase around it: its delivery is the first few seconds
+SET_PIECES = ("corner", "free_kick", "goal_kick")   # restarts left out (add "throw_in" to leave those out too)
+SET_PIECE_PASSES = 2      # ...until this many more possessions after the restart (the first pass and one more)
+SET_PIECE_MAX_S = 15.0    # ...but never longer than this
+SETTLED_POSS_S = 3.0      # "settled possession": the team's spell on the ball lasts at least this long
 
 
-def corner_windows(mid: int):
-    """(frame_start, frame_end) of each corner-kick delivery in a match: from the corner (SkillCorner's
-    game_interruption_before) to the end of the set-play phase it starts, or CORNER_FALLBACK_S if there isn't one.
-    What follows the delivery (second balls, clearances, counters) is a new phase and is kept."""
+def set_piece_windows(mid: int):
+    """(frame_start, frame_end) of each set-piece restart in a match: from just before the restart (SkillCorner's
+    game_interruption_before on the first possession) until possession has moved on SET_PIECE_PASSES more times
+    (the restart pass and one more), or the end of a set-play phase that started with it, whichever is later; at
+    most SET_PIECE_MAX_S. The play that follows still counts."""
     try:
         ev, ph = core.load_events(mid), core.load_phases(mid)
     except (FileNotFoundError, OSError):
         return []
-    col = "game_interruption_before"
-    if col not in ev:
+    if "game_interruption_before" not in ev:
         return []
-    starts = sorted(ev.loc[ev[col].astype(str).str.startswith("corner"), "frame_start"].dropna().astype(int).unique())
+    pp = ev[ev.event_type == "player_possession"].sort_values("frame_start").reset_index(drop=True)
+    kind = pp.game_interruption_before.astype(str)
     out = []
-    for f0 in starts:
-        sp = ph[(ph.team_in_possession_phase_type == "set_play") & (ph.frame_start <= f0 + 10 * 10)
-                & (ph.frame_end >= f0)]
-        f1 = int(sp.frame_end.max()) if len(sp) else int(f0 + CORNER_FALLBACK_S * 10)
-        out.append((int(f0) - 20, f1))         # from just before the kick
+    for k in np.flatnonzero(kind.str.startswith(SET_PIECES).to_numpy()):
+        f0 = int(pp.frame_start.iat[k])
+        nxt = k + SET_PIECE_PASSES
+        f1 = int(pp.frame_start.iat[nxt]) if nxt < len(pp) else f0 + int(SET_PIECE_MAX_S * 10)
+        sp = ph[(ph.team_in_possession_phase_type == "set_play") & (ph.frame_start <= f0 + 100) & (ph.frame_end >= f0)]
+        if len(sp):
+            f1 = max(f1, int(sp.frame_end.max()))
+        out.append((f0 - 20, min(f1, f0 + int(SET_PIECE_MAX_S * 10))))
     return out
 
 
-def corner_flags(runs: pd.DataFrame) -> pd.DataFrame:
-    """Flag movements that overlap a corner-kick delivery (column `corner`). Lists, filters and reports leave them
-    out; the follow-up play after the delivery still counts."""
-    if "corner" in runs:
+def possession_spells(mid: int):
+    """(team_id, frame_start, frame_end) of each spell on the ball: consecutive SkillCorner possessions by one team."""
+    try:
+        ev = core.load_events(mid)
+    except (FileNotFoundError, OSError):
+        return []
+    pp = ev[ev.event_type == "player_possession"].sort_values("frame_start")
+    spells, cur = [], None
+    for r in pp.itertuples():
+        if cur and r.team_id == cur[0] and r.frame_start - cur[2] <= 30:
+            cur[2] = max(cur[2], int(r.frame_end))
+        else:
+            if cur:
+                spells.append(tuple(cur))
+            cur = [r.team_id, int(r.frame_start), int(r.frame_end)]
+    if cur:
+        spells.append(tuple(cur))
+    return spells
+
+
+def play_flags(runs: pd.DataFrame) -> pd.DataFrame:
+    """Two flags on every movement. `set_piece`: it overlaps a set-piece restart (left out of lists, team plays,
+    reviews and reports). `poss_spell_s`: how long the team's spell on the ball around it lasted (the dashboard's
+    "Settled possession" filter keeps spells of at least SETTLED_POSS_S)."""
+    if "set_piece" in runs:
         return runs
-    runs["corner"] = False
+    runs["set_piece"] = False
+    runs["poss_spell_s"] = np.nan
     for mid, idx in runs.groupby("match_id").groups.items():
-        w = corner_windows(int(mid))
-        if not w:
-            continue
         fs, fe = runs.loc[idx, "frame_start"].to_numpy(), runs.loc[idx, "frame_end"].to_numpy()
         hit = np.zeros(len(idx), bool)
-        for a, b in w:
+        for a, b in set_piece_windows(int(mid)):
             hit |= (fs <= b) & (fe >= a)
-        runs.loc[idx, "corner"] = hit
+        runs.loc[idx, "set_piece"] = hit
+        spells = possession_spells(int(mid))
+        if spells:
+            st = np.array([s[1] for s in spells]); en = np.array([s[2] for s in spells])
+            tm = np.array([s[0] for s in spells])
+            teams = runs.loc[idx, "team_id"].to_numpy()
+            dur = np.full(len(idx), np.nan)
+            for n, (f, t) in enumerate(zip(fs, teams)):
+                k = np.flatnonzero((st <= f + 10) & (en >= f) & (tm == t))
+                if len(k):
+                    dur[n] = (en[k[0]] - st[k[0]]) / 10
+            runs.loc[idx, "poss_spell_s"] = dur
+    runs["corner"] = runs["set_piece"]          # older name, kept so older notebooks still run
     return runs
 
 
@@ -206,7 +244,7 @@ def init(root, match_ids=None, verbose=True):
     check_version(out)
     runs_path = out / "runs_enriched.pkl" if (out / "runs_enriched.pkl").exists() else out / "runs_full.pkl"
     with open(runs_path, "rb") as fh:
-        core.RUNS = corner_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
+        core.RUNS = play_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
     if verbose:
         print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements ({runs_path.name}), "

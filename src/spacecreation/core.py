@@ -1261,6 +1261,10 @@ BALL_SPEED = 15.0
 
 BALL_LAUNCH_S = 0.3
 
+PASSER_TURN_S_PER_90 = 0.3
+
+TARGET_AREA_FRAC = 0.6
+
 LANE_MARGIN_S = 0.5
 
 SPOT_MARGIN_S = 1.5
@@ -1322,7 +1326,7 @@ def opened_pockets(ctx, opened):
     masks = [m for m in masks if opened[m].sum() >= POCKET_MIN_SHARE * tot]
     return sorted(masks, key=lambda m: -opened[m].sum())[:MAX_POCKETS]
 
-def pass_risk(P, V, dfn, ball, r_col, spot):
+def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     """How hard is it to get the ball to `spot` for teammate r_col right now? The whole pass, not just the race:
       lane   the pass's path: the best margin any defender has to reach a point on it before the ball
              (seconds; positive = the ball gets there first), shown as the chance he cuts it out;
@@ -1332,7 +1336,15 @@ def pass_risk(P, V, dfn, ball, r_col, spot):
     SPOT_MARGIN_S before the receiver can take the ball there. Returns the numbers shown when the star is clicked."""
     spot = np.asarray(spot, float)
     dist = float(np.linalg.norm(spot - ball))
-    t_ball = BALL_LAUNCH_S + dist / BALL_SPEED
+    # the passer has to face the pass first: extra time if he is running away from it
+    p_ang = 0.0
+    if passer_col is not None:
+        pv, to_spot = V[passer_col], spot - ball
+        sp_p = float(np.linalg.norm(pv))
+        if sp_p > 2:
+            p_ang = float(np.degrees(np.arccos(np.clip(pv @ to_spot / (sp_p * np.linalg.norm(to_spot) + 1e-9), -1, 1))))
+    launch = BALL_LAUNCH_S + PASSER_TURN_S_PER_90 * max(p_ang - 45, 0) / 90
+    t_ball = launch + dist / BALL_SPEED
     v = V[r_col]
     to = spot - P[r_col]
     speed = float(np.linalg.norm(v))
@@ -1345,21 +1357,26 @@ def pass_risk(P, V, dfn, ball, r_col, spot):
     n = max(int(dist // 2), 1)
     path = ball[None] + (spot - ball)[None] * np.linspace(0, 1, n + 1)[1:-1, None] if n > 1 else np.zeros((0, 2))
     path = path[np.linalg.norm(path - ball, axis=1) >= LANE_SKIP_M] if len(path) else path
+    sig = lambda m: 1 / (1 + np.exp(np.asarray(m) / ARRIVAL_SIGMA))      # chance a defender wins, from a margin
     if len(path) and len(dfn):
-        t_b = BALL_LAUNCH_S + np.linalg.norm(path - ball, axis=1) / BALL_SPEED
-        lane_margin = float((arrival_times(P[dfn], V[dfn], path) - t_b[None]).min())
+        t_b = launch + np.linalg.norm(path - ball, axis=1) / BALL_SPEED
+        each = (arrival_times(P[dfn], V[dfn], path) - t_b[None]).min(1)     # each defender's best margin on the path
+        lane_margin = float(each.min())
+        p_each = sig(each + LANE_MARGIN_S)
+        p_lane = float(1 - np.prod(1 - p_each))                             # any of them cuts it out
+        in_lane = int((p_each > 0.2).sum())
     else:
-        lane_margin = 99.0
-    sig = lambda m: float(1 / (1 + np.exp(m / ARRIVAL_SIGMA)))          # chance the defender wins, from a margin
-    contested = bool(lane_margin < -LANE_MARGIN_S or spot_margin < -SPOT_MARGIN_S)
-    return dict(lane=round(sig(lane_margin + LANE_MARGIN_S), 3), spot=round(sig(spot_margin + SPOT_MARGIN_S), 3),
+        lane_margin, p_lane, in_lane = 99.0, 0.0, 0
+    p_spot = float(sig(spot_margin + SPOT_MARGIN_S))
+    contested = bool(p_lane > 0.5 or spot_margin < -SPOT_MARGIN_S)
+    return dict(lane=round(p_lane, 3), spot=round(p_spot, 3), lane_defenders=in_lane, passer_turn_deg=round(p_ang),
                 lane_margin=round(lane_margin, 2), spot_margin=round(spot_margin, 2), pass_m=round(dist, 1),
                 t_ball=round(t_ball, 2), t_run=round(t_run, 2), t_def=round(t_def, 2), turn_deg=round(ang),
-                lane_cut=bool(lane_margin < -LANE_MARGIN_S), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
+                lane_cut=bool(p_lane > 0.5), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
                 contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
-                     offside=False, exclude_carrier=False) -> dict | None:
+                     offside=False, exclude_carrier=False, center_target=False) -> dict | None:
     """Teammates who can use the opened space. Each spot counts by
     (space created there) × value × how free it is now (attacking control above 0.5, no defender within 3 m)
     × his chance of getting there first × (reduced if another teammate is already there).
@@ -1416,13 +1433,26 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     # Contested: how likely a pass played into the spot now is to work (pass_risk): cut out on the way, beaten to the
     # spot, or the receiver turning. "Gets there first" (ease) stays the runner's own race to the spot.
     risk = {}
+    car = ball_carrier(st, trk)
+    passer = next((k for k in st["att"] if int(trk.player_ids[k]) == car), None) if car is not None else None
 
-    def is_contested(r, c):                 # see pass_risk: lane, spot race and the receiver's turn
+    def is_contested(r, c):                 # see pass_risk: lane, spot race, passer's and receiver's turns
         if (r, c) not in risk:
-            risk[(r, c)] = pass_risk(P, V, st["dfn"], ball, int(att[r]), pts[c])
+            risk[(r, c)] = pass_risk(P, V, st["dfn"], ball, int(att[r]), pts[c], passer)
         return risk[(r, c)]["contested"]
 
-    best_c = np.argmax(score, axis=1)                                   # each teammate's best spot
+    def pick(row, mask=None):               # a teammate's spot: the best cell, or the middle of his best area
+        row = row if mask is None else row * mask
+        c = int(np.argmax(row))
+        if not center_target or row[c] <= 0:
+            return c
+        top = row >= TARGET_AREA_FRAC * row[c]
+        w = row[top]
+        cen = (pts[top] * w[:, None]).sum(0) / w.sum()
+        cand = np.flatnonzero(top)
+        return int(cand[np.argmin(np.linalg.norm(pts[cand] - cen, axis=1))])
+
+    best_c = np.array([pick(score[r]) for r in range(len(att))])       # each teammate's best spot
     rows = np.arange(len(att))
     ranking = pd.DataFrame({"player_id": trk.player_ids[att], "col": att, "benefit": benefit,
                             "share": benefit / max(benefit.sum(), 1e-12),
@@ -1448,7 +1478,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
             r = next((r for r in order if sub[r].max() > 0 and int(trk.player_ids[att[r]]) not in used), None)
             if r is None:
                 continue
-            c = int(np.argmax(sub[r]))
+            c = pick(score[r], m)
             pid = int(trk.player_ids[att[r]])
             used.add(pid)
             found_pockets.append(dict(player_id=pid, name=mins["name"].get(pid, str(pid)), col=int(att[r]),

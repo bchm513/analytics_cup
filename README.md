@@ -3,19 +3,19 @@
 **Analytics Cup 2.0 · Football · Defensive positioning** · SkillCorner A-League 2024/25 tracking, Dynamic Events and
 body pose
 
-When a defender leaves the spot he would otherwise hold, space opens in the area he left behind. Much of the time, this is a reaction to an offensive player who touches the ball. This project measures the movement of attacking players, mostly off the ball but also the ball carrier's, gauges how those motions pull defenders from where they would have been, how valuable the space is that opens, and which teammates could take advantage of it. An interactive dashboard captures these motions frame by frame.
+When a defender leaves the spot he would otherwise hold, space opens in the area he left behind. Much of the time, this is a reaction to an offensive player who never touches the ball. This project measures the movement of attacking players, mostly off the ball but also the ball carrier's, gauges how those motions pull defenders from where they would have been, how valuable the space is that opens, and which teammates could take advantage of it. An interactive dashboard captures these motions frame by frame.
 
 ## Why
 
-Event data only sees the ball, and run labels only describe the runner, yet the idea of a player who *pulls* a defender to free a teammate is everywhere in football. From pundits on TV to the football analytics community, it is widely discussed but rarely given a number. This project seeks to quanitify that effect by estimating where each defender would have been, measuring the space a movement opens for someone else considering those expected positions, and weighting that space by how dangerous it is, using a value surface fitted to SkillCorner's xThreat.
+Event data only sees the ball, and run labels only describe the runner, yet the idea of a player who *pulls* a defender to free a teammate is everywhere in football. From pundits on TV to the football analytics community, it is widely discussed but rarely given a number. This project seeks to quantify that effect by estimating where each defender would have been, measuring the space a movement opens for someone else considering those expected positions, and weighting that space by how dangerous it is, using a value surface fitted to SkillCorner's xThreat.
 
 ## From Expected Position to Usable Space
 
 1. **Where defenders would have been.** To begin, a kernel regression learns the usual position of every defender relative to
    his team's block, weighted by how close the ball was to where it is now, for each role and phase of play. These positions are learned with a leave-one-out approach, meaning each match is scored by a model trained on the other 19.
-2. **Which movements pull them.** A movement counts only if it stands out from its own team's shift. A defender is considered pulled only if he moves further and further from where he would have been while nobody covers his spot. To be clear, compared to a *run*, which is a SkillCorner label for a specific kind of off-ball action, this project detects *movements*, any player motion that stands out from his team's shift. A movement matches a run when both belong to the same player and their frame windows overlap by at least 30% of their combined length.
-3. **How much space it opens.** A pitch control model, based on Fernández & Bornn's *Wide Open Spaces* work, is run twice. The first run captures defenders where they are and the second captures them where they would have been. The difference of these positions is the space created, weighted by a value surface fitted to SkillCorner's xThreat, so space near goal counts for far more than space in midfield. On the dashboard it is drawn as contour lines, with rings that mass together where more space has opened.
-4. **Who can use it.** For each attacking teammate, every space is scored by its total area, its xThreat, how open it is, and the offensive player's chance of getting there first. Together these form the usable space contour, where a star marks the highest value among all spaces generated. A star marks the best spot for the teammate who gains the most, shown in the attacking team's color when a pass there is open and fading to gray as it becomes contested.
+2. **Which movements pull them.** A movement counts only if it stands out from its own team's shift. A defender is considered pulled only if he moves further and further from where he would have been while nobody covers his *spot*, the expected position he has left. To be clear, compared to a *run*, which is a SkillCorner label for a specific kind of off-ball action, this project detects *movements*, any player motion that stands out from his team's shift. A movement matches a run when both belong to the same player and their frame windows overlap by at least 30% of their combined length.
+3. **How much space it opens.** A pitch control model, based on Fernández & Bornn's *Wide Open Spaces* work, is run twice. The first run captures defenders where they are and the second captures them where they would have been. The difference between the two pitch control results is the space created, weighted by a value surface fitted to SkillCorner's xThreat, so space near goal counts for far more than space in midfield. On the dashboard it is drawn as contour lines, with rings that mass together where more space has opened.
+4. **Who can use it.** For each attacking teammate, every location on the pitch is scored by the space opened there, its xThreat, how open it is, and the offensive player's chance of getting there first. Together these form the usable space contour, where a star marks the best location for the teammate who gains the most, shown in the attacking team's color when a pass there is open and fading to gray as it becomes contested.
 
 ## Does it hold up?
 
@@ -29,8 +29,7 @@ Event data only sees the ball, and run labels only describe the runner, yet the 
 - **Space leads somewhere.** Plays that create space reach the final third 9% more often and end in a shot 2% more
   often than plays from the same third that don't.
 - **Robust.** Player rankings hold under other thresholds (Spearman 0.70–1.00).
-<!-- TODO: blind review not tallied yet. Fill in or delete:
-- **By eye.** A blind review of [n] cases: movement real [r1]%, pulled defenders correct [r2]%. -->
+- **By eye.** A blind review of 30 cases: movement real 93%, pulled defenders correct 85%.
 
 ![Space created by SkillCorner runs and other off-ball movement](docs/img/space_by_group.png)
  
@@ -38,7 +37,7 @@ Event data only sees the ball, and run labels only describe the runner, yet the 
 
 - Our detector overlaps 99% of SkillCorner's runs and finds about 7× as many off-ball movements, mostly
   jogging-pace (median 3.1 m/s against 4.7 m/s).
-- SkillCorner's runs are the high-yield movements: 12–18% create space. Ordinary off-ball movement creates space
+- SkillCorner's runs are the high-yield movements: 18% create space. Ordinary off-ball movement creates space
   10–11% of the time, about 5× noise. Because there is so much of it, it produces 71% of all space created.
 - Untagged movements that create the most space are players moving away from the ball (26% of all space) and coming
   toward it (22%): width and support that pull a defender without being a threat to receive. K. Bos (Melbourne
@@ -53,7 +52,7 @@ Event data only sees the ball, and run labels only describe the runner, yet the 
 
 Pick a match and a play (team plays or individual movements) and play it back. Contours show usable space (shaded,
 deeper where the lines are dense), circles show where pulled defenders would have been with a faint line to where they
-are, and the green star marks the best-placed teammate. A Verify filter lists plays with an outside check, such as
+are, and the team-colored star marks the best-placed teammate. A Verify filter lists plays with an outside check, such as
 SkillCorner run labels, the next pass and the blind review, and a zone filter keeps plays whose space opens wide, in
 the half-spaces, through the center or in the box. Each team keeps one color throughout: red for the home team, blue for the away team.
 

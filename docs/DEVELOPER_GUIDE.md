@@ -293,15 +293,17 @@ pytest
   position at that frame (in the opponent's half, ahead of the ball and of the second-last defender by more than
   `OFFSIDE_TOL_M`), a mover for space his own pull opened, center-backs and keepers.
 - **Contested** asks whether a pass played into the spot now would work (`pass_risk`). Two checks: the **pass's
-  path** (a defender can reach a point on it more than `LANE_MARGIN_S`, 0.5 s, before the ball, which travels at
-  `BALL_SPEED` after `BALL_LAUNCH_S`) and the **spot** (a defender gets there more than `SPOT_MARGIN_S`, 1.5 s, before
-  the receiver can take the ball, which is when both he and the ball are there; he loses `TURN_S_PER_90` per 90 degrees
-  of turn if he is running the other way). Either one makes it contested: about 40% of suggestions on the pose matches.
+  path** (every defender's chance of reaching a point on it before the ball, combined, so more defenders in the way
+  make it harder; contested above 50%) and the **spot** (a defender gets there more than `SPOT_MARGIN_S`, 1.5 s,
+  before the receiver can take the ball). The ball leaves after `BALL_LAUNCH_S`, plus `PASSER_TURN_S_PER_90` per 90
+  degrees the passer has to turn beyond 45 if he is running away from the pass, and travels at `BALL_SPEED`. The
+  receiver loses `TURN_S_PER_90` per 90 degrees of turn. About 47% of suggestions on the pose matches are contested.
   The arrow's color shows how open the pass is (`openScore` in `space.js`: the lower of "not cut out on the way" and
   "not beaten to the spot", 0-100): the attacking team's color when open, gray when contested, almost flat below 25
   and above 75 with the change in between. Contested ones are also dotted with a hollow star, and the table tags the
-  player *contested*. *Gets there first* is
-  separate: the runner's chance of beating every defender to the spot.
+  player *contested*. *Gets there first* is separate: the runner's chance of beating every defender to the spot.
+- **Star placement.** On screen the star goes to the middle of the teammate's best area (cells scoring at least
+  `TARGET_AREA_FRAC` of his best), not its edge, so it sits in the gap rather than at the nearest corner of it.
 - **Click a star** for the numbers behind it: pass length and time, the runner's time and turn, the quickest
   defender, both margins and the verdict. The suggested player has a ring around him; arrows are thin.
 - **Possession check.** When a defender is closest to the ball (within `CARRIER_R_M`), a note under the table says
@@ -471,12 +473,18 @@ set it, rerun `space_creation.ipynb` (a full rescore, several hours), then `extr
 To go back, set `"broad"` and rerun the same steps: the broad per-match results are still cached, so
 `space_creation.ipynb` takes minutes, not hours. The dashboard and reports always show whichever preset ran last.
 
-## Corner kicks
+## Set pieces and settled possession
 
-Movements during a corner-kick delivery are left out of the dashboard lists, team plays and the zone and defending
-reports (`loader.corner_flags`, column `corner`): from the corner (SkillCorner's `game_interruption_before`) to the
-end of the set-play phase it starts, or `CORNER_FALLBACK_S` without one. What follows (second balls, clearances,
-counters) is a new phase and still counts. The run comparison and validation notebooks still include them.
+**Set pieces.** Movements during a set-piece restart are left out of the dashboard lists, team plays, blind reviews and
+the zone and defending reports (`loader.play_flags`, column `set_piece`; `SET_PIECES` = corners, free kicks and goal
+kicks; add `"throw_in"` to leave throw-ins out too). The window runs from just before the restart (SkillCorner's
+`game_interruption_before`) until possession has moved on `SET_PIECE_PASSES` times (the restart pass and one more), or
+to the end of a set-play phase that started with it, whichever is later, and never longer than `SET_PIECE_MAX_S`.
+What follows still counts. The run comparison and validation notebooks still include them.
+
+**Settled possession.** `poss_spell_s` is how long the team's spell on the ball around a movement lasted (consecutive
+SkillCorner possessions by one team). The *Settled possession* filter (on by default) and new review sets keep spells
+of at least `SETTLED_POSS_S` (3 s), so scrambles and one-touch turnovers drop out. Movements outside any spell are kept.
 
 ## Blind review (dashboard tab)
 
@@ -488,13 +496,16 @@ current drawing style.
 - **Blind first.** A case opens with only the players, the ball and the movement's path: no contours, pulled
   defenders, suggestions, legend, peak or pass marks, or run-type label. Answer the blind questions, then **Reveal the
   model** and answer the rest. Blind answers lock once you reveal.
+- **On reveal** the panel says what the model decided ("no pulled defender", "pulled but no usable space", or the
+  space it credits), so an empty pitch isn't mistaken for a missing drawing.
 - **Answers save as you click** (notes when you click away from the box). ✓ marks a case with every question answered,
   ½ one with the blind questions answered.
 - **Edit the checklist** to add a question (blind or after the reveal) or delete one. The checklist is shared by every
   set (`questions.json`); deleting hides a question but keeps answers already given.
 - **Results so far** tallies yes-rates with 95% intervals ("unsure" left out) and, for the blind questions with a
   model counterpart ("pulled a defender", "opened space"), how often your blind answer agrees with the model, how
-  much of what you saw it catches and how often it credits something you didn't see. It writes `summary.md` and
+  much of what you saw it catches and how often it credits something you didn't see. Space under 0.0005 counts as
+  none. New sets leave out set pieces and unsettled possession. It writes `summary.md` and
   `results.csv` into the set's folder.
 
 Files: `data/reviews/` (`data/quick/reviews/` in quick mode): `questions.json`, and per set `cases.csv` (with the
@@ -502,7 +513,9 @@ model's own answers), `answers.csv`, `summary.md`, `results.csv`. Code: `src/spa
 
 ## Contour styles
 
-*Usable space* is drawn as slightly translucent lines over a stronger shaded area; *space created* as faint lines.
+*Usable space* is drawn as slightly translucent lines over a stronger shaded area, in the same color as the
+suggestion arrow: the attacking team's color when the best pass into it is open, fading to gray as it gets
+contested. *Space created* stays as faint teal lines.
 *Who controls the pitch* is a soft spray in each team's color: five strokes from wide and very faint to narrow and
 stronger, so it fades toward its edges, rather than a thin line.
 

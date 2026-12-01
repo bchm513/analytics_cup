@@ -180,3 +180,11 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .review-stage label { font-size: 12px; margin-right: 12px; }
 .review-new { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .review-n { width: 70px; }
+
+.review-bar { position: relative; height: 22px; margin: 6px 0; border-radius: 4px; background: #e6efeb; overflow: hidden;
+              font-size: 12px; color: #1f2a24; display: flex; align-items: center; padding-left: 10px; }
+.review-bar span { position: relative; z-index: 1; }
+.review-bar-fill { position: absolute; top: 0; bottom: 0; width: 35%; background: rgba(31,122,106,0.35);
+                   animation: review-slide 1.1s ease-in-out infinite; }
+@keyframes review-slide { from { left: -35%; } to { left: 100%; } }
+.review-call p { font-size: 12.5px; font-weight: 400; background: #f4f8f6; border: 1px solid #cfe0d9; border-radius: 4px; padding: 6px 10px; margin: 6px 0 0; }

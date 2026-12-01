@@ -22,7 +22,7 @@ DEFAULT_QUESTIONS = [
     # stage "blind": answered from the plain play, before the model is shown. "compare" names the model's own answer
     # for the same question, so blind answers can be scored against it.
     dict(id="movement_real", stage="blind", compare=None,
-         text="Is this a real movement off the ball (not tracking jitter, not just following the team)?"),
+         text="Is this a real movement (not tracking jitter, not just following the team)?"),
     dict(id="defender_pulled", stage="blind", compare="pulled",
          text="Did this movement pull a defender away from where he would have been?"),
     dict(id="space_opened", stage="blind", compare="space",
@@ -43,8 +43,10 @@ DEFAULT_QUESTIONS = [
 ]
 COMPARE = {  # the model's answer for blind questions that can be checked against it
     "pulled": ("Model credits a pulled defender", lambda c: c.n_dragged > 0),
-    "space": ("Model credits space in the opponent's half", lambda c: c.created_opp_half > 0),
+    "space": ("Model credits space in the opponent's half", lambda c: c.created_opp_half > MIN_SPACE),
 }
+MIN_SPACE = 0.0005   # below this, a movement's space is rounding noise and counts as none
+
 STRATA = [("top", 0.3), ("random credited", 0.4), ("random not credited", 0.2), ("low data quality", 0.1)]
 ANSWER_META = ["case_id", "revealed", "notes", "updated"]
 
@@ -56,11 +58,22 @@ def root(core) -> Path:
 
 
 # ---- the checklist --------------------------------------------------------------------------------------------------
+RENAMED = {  # wording changes to built-in questions, applied to an existing checklist (same id, so answers carry over)
+    "Is this a real movement off the ball (not tracking jitter, not just following the team)?":
+        "Is this a real movement (not tracking jitter, not just following the team)?",
+}
+
+
 def questions(core) -> list[dict]:
     p = root(core) / "questions.json"
     if not p.exists():
         p.write_text(json.dumps(DEFAULT_QUESTIONS, indent=1), encoding="utf-8")
-    return json.loads(p.read_text(encoding="utf-8"))
+    qs = json.loads(p.read_text(encoding="utf-8"))
+    if any(q["text"] in RENAMED for q in qs):
+        for q in qs:
+            q["text"] = RENAMED.get(q["text"], q["text"])
+        save_questions(core, qs)
+    return qs
 
 
 def save_questions(core, qs: list[dict]):
@@ -88,19 +101,34 @@ def list_sets(core) -> list[str]:
     return sorted((p.name for p in root(core).iterdir() if (p / "cases.csv").exists()), reverse=True)
 
 
-def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None, clock=None) -> str:
+def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None, clock=None,
+            settled: float | None = 3.0, fresh_only: bool = True) -> str:
     """Draw a fresh sample across every loaded match: the movements with the most space, random credited ones,
     random ones the model did NOT credit (to catch misses) and some with poor tracking. Shuffled, so nothing about
-    the order gives the model's answer away. Corner-kick deliveries are left out. `clock(match_id, frame)` labels
+    the order gives the model's answer away. Set-piece restarts are left out, and so is unsettled possession
+    (a team spell on the ball shorter than `settled` seconds; None keeps it). With `fresh_only`, movements already in
+    an earlier set are skipped, so every set adds new cases and the sets can be pooled. `clock(match_id, frame)` labels
     each case with its match clock."""
     R = core.RUNS
     R = R[R.kind.isin(["off_ball", "carry"])]
-    if "corner" in R:
-        R = R[~R.corner.astype(bool)]
+    for col in ("set_piece", "corner"):            # no set-piece restarts
+        if col in R:
+            R = R[~R[col].fillna(False).astype(bool)]
+            break
+    if settled and "poss_spell_s" in R:            # only settled possession (unknown spells kept)
+        R = R[~(R.poss_spell_s < settled)]
+    if fresh_only:                                 # never re-draw a movement from an earlier set
+        seen = set()
+        for old in list_sets(core):
+            c = pd.read_csv(root(core) / old / "cases.csv")
+            seen |= set(zip(c.match_id.astype(int), c.player_id.astype(int), c.frame_start.astype(int)))
+        if seen:
+            key = list(zip(R.match_id.astype(int), R.player_id.astype(int), R.frame_start.astype(int)))
+            R = R[[k not in seen for k in key]]
     rng = np.random.default_rng(seed if seed is not None else int(time.time()))
     det = R.runner_detected.fillna(1) if "runner_detected" in R else pd.Series(1.0, index=R.index)
     good, poor = R[det >= 0.5], R[det < 0.5]
-    credited = good[(good.n_dragged > 0) & (good.created_opp_half > 0)]
+    credited = good[(good.n_dragged > 0) & (good.created_opp_half > MIN_SPACE)]
     pools = {"top": credited.sort_values("created_opp_half", ascending=False).groupby("player_id").head(1).head(200),
              "random credited": credited, "random not credited": good[good.n_dragged == 0], "low data quality": poor}
     picked, used = [], set()
@@ -115,7 +143,10 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
         used |= set(take.index)
         picked.append(take.assign(stratum=label))
     S = pd.concat(picked).head(n)
+    # grouped by match (so moving between cases rarely reloads tracking), shuffled within each match
     S = S.loc[rng.permutation(S.index)]
+    S = S.iloc[np.argsort(S.match_id.to_numpy(), kind="stable")]
+    clock = clock or event_clock(core)
     names = core.mins["name"] if "name" in core.mins else pd.Series(dtype=str)
     cases = pd.DataFrame({
         "case_id": [f"R{k + 1:02d}" for k in range(len(S))],
@@ -123,11 +154,12 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
         "player": [names.get(p, str(p)) for p in S.player_id],
         "team": [core.team_names.get(int(t), "") for t in S.team_id],
         "kind": S.kind.values, "frame_start": S.frame_start.values, "frame_end": S.frame_end.values,
-        "clock": [clock(m, f) if clock else "" for m, f in zip(S.match_id, S.frame_start)],
+        "clock": [clock(m, f) for m, f in zip(S.match_id, S.frame_start)],
         # the model's own answers (never shown before the reveal)
         "stratum": S.stratum.values, "n_dragged": S.n_dragged.values,
         "created_opp_half": S.created_opp_half.fillna(0).values,
-        "runner_detected": (S.runner_detected.values if "runner_detected" in S else np.nan)})
+        "runner_detected": (S.runner_detected.values if "runner_detected" in S else np.nan),
+        "pipeline_version": getattr(core, "PIPELINE_VERSION", "")})   # which model the reveal showed
     name = name or time.strftime("review_%Y-%m-%d_%H%M%S")
     d = root(core) / name
     d.mkdir(parents=True, exist_ok=True)
@@ -135,6 +167,45 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
     pd.DataFrame({"case_id": cases.case_id, "revealed": False, "notes": "", "updated": ""}).to_csv(
         d / "answers.csv", index=False)
     return name
+
+
+def event_clock(core):
+    """A match-clock labeller that doesn't load full tracking (fast). Each period's first frame comes from the cached
+    tracking's frame index (exactly the dashboard's clock), or from SkillCorner's event times if there is no cache."""
+    starts = {}
+
+    def period_starts(mid):
+        cache = Path(core.CACHE_DIR) / f"{int(mid)}_tracking.npz"
+        if mid not in starts and cache.exists():          # the dashboard's own clock: first tracked frame per period
+            z = np.load(cache, allow_pickle=True)
+            fr, per = z["frames"], z["period"]
+            starts[mid] = {int(q): int(fr[per == q].min()) for q in np.unique(per)}
+        if mid not in starts:
+            ev = core.load_events(int(mid))
+            t = ev.time_start.astype(str).str.split(":", expand=True).astype(float)
+            secs = t[0] * 60 + t[1] - np.where(ev.period == 2, 45 * 60, 0)
+            starts[mid] = (ev.frame_start - secs * core.FPS).groupby(ev.period).median().round().to_dict()
+        return starts[mid]
+
+    def clock(mid, frame):
+        st = period_starts(int(mid))
+        p = max((q for q, f0 in st.items() if frame >= f0), default=1)
+        secs = (frame - st.get(p, frame)) / core.FPS + (45 * 60 if p == 2 else 0)
+        return f"P{int(p)} {int(secs // 60):02d}:{int(secs % 60):02d}"
+    return clock
+
+
+def model_call(case) -> str:
+    """What the model decided for a case, shown when it is revealed (so an empty pitch isn't mistaken for a bug)."""
+    n = int(case.n_dragged) if pd.notna(case.n_dragged) else 0
+    sp = float(case.created_opp_half) if pd.notna(case.created_opp_half) else 0.0
+    if n == 0:
+        return "The model credits **no pulled defender** for this movement, so there is no space or suggestion to show."
+    if sp <= MIN_SPACE:
+        return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}**, but **no usable space** in the "
+                "opponent's half, so there are no contours or suggestion.")
+    return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}** and **{sp:.3f}** of space in the "
+            "opponent's half (contours, pulled-defender circles and the suggestion are on the pitch).")
 
 
 def cases(core, name: str) -> pd.DataFrame:
@@ -190,7 +261,7 @@ def wilson(k: int, n: int, z: float = 1.96):
     d = 1 + z ** 2 / n
     c = (p + z ** 2 / (2 * n)) / d
     h = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / d
-    return p, c - h, c + h
+    return p, max(c - h, 0.0), min(c + h, 1.0)
 
 
 def tally(core, name: str) -> tuple[pd.DataFrame, str]:

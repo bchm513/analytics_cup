@@ -450,8 +450,10 @@ def clock_of(mid, frame, period):
 # Team plays: every movement by one team in the same moment of play
 # ---------------------------------------------------------------------------------------------------------------------
 def no_corner_mask(R):
-    """Movements during a corner-kick delivery (left out everywhere; the play after the delivery still counts)."""
-    return R["corner"].fillna(False).astype(bool) if "corner" in R else pd.Series(False, index=R.index)
+    """Movements during a set-piece restart (corners, free kicks, goal kicks; left out everywhere until possession
+    has moved on; the play after still counts)."""
+    col = "set_piece" if "set_piece" in R else "corner"
+    return R[col].fillna(False).astype(bool) if col in R else pd.Series(False, index=R.index)
 
 
 @lru_cache(maxsize=32)
@@ -463,7 +465,7 @@ def team_plays_for_match(mid):
 
 # Suggestions point into the opened space; contested space is still suggested, flagged as contested
 SUGGEST = dict(core_frac=core.SUGGEST_CORE_FRAC, free_floor=core.SUGGEST_FREE_FLOOR, pockets=True, offside=True,
-               exclude_carrier=True)
+               exclude_carrier=True, center_target=True)
 
 
 ROLE_LOOKBACK_S = 45     # a player's side is read from where he has been over this long before the play
@@ -880,7 +882,9 @@ app.layout = html.Div(className="shell", children=[
             dcc.Checklist([{"label": "Off-ball runs", "value": "off_ball"}, {"label": "Carries", "value": "carry"}],
                           ["off_ball", "carry"], id="kinds", className="pills"),
             dcc.Checklist([{"label": "Opponent's half", "value": "opp"}, {"label": "Pulled a defender", "value": "drag"},
-                           {"label": "Build-up", "value": "bu"}], ["opp", "drag", "bu"], id="filters", className="pills"),
+                           {"label": "Build-up", "value": "bu"},
+                           {"label": f"Settled possession ({loader.SETTLED_POSS_S:.0f} s+)", "value": "settled"}],
+                          ["opp", "drag", "bu", "settled"], id="filters", className="pills"),
             dcc.Dropdown([{"label": lab + ("" if (HAS_VALIDATION or not needs) else "  (run the validation section)"),
                            "value": k, "disabled": bool(needs and not HAS_VALIDATION)} for k, lab, needs in VERIFY_OPTS],
                          "sk", id="verify", clearable=True, placeholder="Verify against known examples…",
@@ -932,6 +936,8 @@ app.layout = html.Div(className="shell", children=[
                     dcc.Input(id="review-n", type="number", min=5, max=200, step=1, value=30, className="review-n"),
                     html.Button("Draw a new review set", id="review-new", className="primary"),
                 ]),
+                html.Div(id="review-bar", className="review-bar", style={"display": "none"},
+                         children=[html.Div(className="review-bar-fill"), html.Span("Drawing a new set…")]),
                 html.Div(id="review-set-status", className="plays-status"),
                 dash_table.DataTable(id="reviewcases", page_size=15,
                                      columns=[{"name": "Case", "id": "case_id"}, {"name": "Clock", "id": "clock"},
@@ -1062,6 +1068,8 @@ def plays_for(mid, kinds, filters, verify=None, zone=None):
         R = R[R.n_dragged > 0]
     if "bu" in filters:
         R = R[R.phase.isin(core.BUILDUP_PHASES)]
+    if "settled" in filters and "poss_spell_s" in R:
+        R = R[~(R.poss_spell_s < loader.SETTLED_POSS_S)]       # unknown spells are kept
     R = R.sort_values("created_opp_half", ascending=False).head(300)
     if verify != "not_sk":                        # chronological, except when hunting the biggest untagged examples
         R = R.sort_values(["period", "frame_start"])
@@ -1094,6 +1102,8 @@ def teamplays_for(mid, kinds, filters, verify=None, zone=None):
         if "drag" in filters and not (m.n_dragged > 0).any():
             continue
         if "bu" in filters and not m.phase.isin(core.BUILDUP_PHASES).any():
+            continue
+        if "settled" in filters and "poss_spell_s" in m and (m.poss_spell_s < loader.SETTLED_POSS_S).all():
             continue
         lane, depth = main_zone(m)
         if not zone_ok(lane, depth, zone):
@@ -1185,21 +1195,27 @@ def review_mode(mode):
     return show, show, hide, show, show, hide, False
 
 
+app.clientside_callback("function (n) { return n ? {} : window.dash_clientside.no_update; }",
+                        Output("review-bar", "style", allow_duplicate=True), Input("review-new", "n_clicks"),
+                        prevent_initial_call=True)
+
+
 @app.callback(Output("review-set", "options"), Output("review-set", "value"), Output("review-set-status", "children"),
+              Output("review-bar", "style", allow_duplicate=True),
               Input("mode", "value"), Input("review-new", "n_clicks"), State("review-n", "value"),
-              State("review-set", "value"))
+              State("review-set", "value"), prevent_initial_call="initial_duplicate")
 def review_sets(mode, new, n, current):
     msg = ""
     if dash_ctx.triggered_id == "review-new":
         try:
-            current = review.new_set(core, int(n or 30), clock=review_clock)
+            current = review.new_set(core, int(n or 30))
             msg = f"New set {current} drawn from {core.RUNS.match_id.nunique()} matches."
         except Exception as exc:
             msg = f"Couldn't draw a set: {exc!r}"
     sets = review.list_sets(core)
     if current not in sets:
         current = sets[0] if sets else None
-    return [{"label": s_, "value": s_} for s_ in sets], current, msg
+    return [{"label": s_, "value": s_} for s_ in sets], current, msg, {"display": "none"}
 
 
 @app.callback(Output("reviewcases", "data"), Input("review-set", "value"), Input("review-saved", "children"))
@@ -1273,6 +1289,10 @@ def review_panel(cur, blind, _qv):
             for q in qs if (q["stage"] == "blind") == (stage == "blind")]
 
     head = f"Case {cur['case_id']} · {cur['k']} of {cur['n']}" + ("" if blind else " · model shown")
+    if not blind:                                   # say what the model decided, so an empty pitch isn't a puzzle
+        C = review.cases(core, cur["set"]).set_index("case_id")
+        if cur["case_id"] in C.index:
+            head = [html.Div(head), dcc.Markdown(review.model_call(C.loc[cur["case_id"]]), className="review-call")]
     notes = str(row.get("notes", "")) if len(row) else ""
     return head, block("blind", not blind), block("revealed", blind), notes, not blind, editor
 
