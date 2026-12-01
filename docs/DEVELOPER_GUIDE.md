@@ -446,7 +446,9 @@ Scoring credits a pull to a movement when the defender tracked that player (near
 movement, moving with him, out of position and getting further out). On screen, `attribute_pull` checks each pulled
 defender again over the play, from the start of the movement to the frame shown:
 - **Didn't track back.** If his spot moved away from him more than he moved away from it (his own movement is under
-  `LEFT_SHARE` of the gap), nobody pulled him: no line from a mover, and the hover says so. The space still shows.
+  `LEFT_SHARE` of the gap) *and* he barely moved himself (under `LEFT_MAX_MOVE_M`, 2 m beyond his team's shift),
+  nobody pulled him: no line from a mover, and the hover says so. The space still shows. A defender who clearly moved
+  (for example stepping toward the ball carrier) is never put in this group; he goes to the best explanation below.
 - **Best explanation.** Otherwise each mover in the play, and the player on the ball, is scored by how well his
   movement lines up with the defender's (relative to each team's shift) and how close he stayed (`ATTR_DIST_M`;
   anyone further than `ATTR_MAX_M` on average is ruled out). The best one gets the line. When it is the player on the
@@ -490,9 +492,15 @@ of at least `SETTLED_POSS_S` (3 s), so scrambles and one-touch turnovers drop ou
 
 The **Blind review** tab replaces the GIF review: every case plays in the dashboard itself, so it always matches the
 current drawing style.
-- **Draw a new review set** samples movements from every loaded match (30 by default): the movements with the most
-  space, random credited ones, random ones the model did *not* credit (to catch misses) and a few with poor tracking,
-  shuffled. Corner-kick deliveries are left out. Draw as many sets as you like; older ones are kept.
+- **Draw a new review set** samples from every loaded match (30 by default), grouped by match: about 80% individual
+  movements (35% the ones with the most space, the rest random credited ones) and about 20% team plays. Every case has
+  contours. Tick *Also draw movements the model didn't credit* to add random uncredited movements and a few with poor
+  tracking (these have no contours on purpose; they measure misses). Set pieces are left out, and a new set skips
+  cases from earlier sets. Draw as many sets as you like; older ones are kept.
+- **Short windows.** When a credited movement's window is so short that its start, peak and pass overlap and no
+  contour forms, the drawing starts up to `CONTOUR_LEAD_S` (2 s) before the movement's start, labeled as such. Only
+  plays that otherwise show no contours get this.
+- **Previous / Next** buttons sit above the pitch and again below the notes box.
 - **Blind first.** A case opens with only the players, the ball and the movement's path: no contours, pulled
   defenders, suggestions, legend, peak or pass marks, or run-type label. Answer the blind questions, then **Reveal the
   model** and answer the rest. Blind answers lock once you reveal.
@@ -514,8 +522,13 @@ model's own answers), `answers.csv`, `summary.md`, `results.csv`. Code: `src/spa
 ## Contour styles
 
 *Usable space* is drawn as slightly translucent lines over a stronger shaded area, in the same color as the
-suggestion arrow: the attacking team's color when the best pass into it is open, fading to gray as it gets
-contested. *Space created* stays as faint teal lines.
+suggestion arrow: the attacking team's color when the best pass into it is open, fading toward gray as it gets
+contested (never below 35% team color, so it stays readable). *Space created* uses the same color, fainter. The main
+star is slightly smaller than before; pocket stars smaller still.
+
+**Contested.** A suggestion is contested when the chance a defender cuts the pass lane (all defenders combined, with
+the passer's turn) is over `LANE_CONTEST_P` (0.45), or the receiver arrives more than `SPOT_MARGIN_S` (1.5 s, turn
+included) after the nearest defender. About half of suggestions are contested.
 *Who controls the pitch* is a soft spray in each team's color: five strokes from wide and very faint to narrow and
 stronger, so it fades toward its edges, rather than a thin line.
 
@@ -523,7 +536,8 @@ stronger, so it fades toward its edges, rather than a thin line.
 
 Plays show at least `MIN_VIEW_S` (5 s) and at least `PASS_AFTER_S` (2 s) after the pass; the box beside the timeline
 gives the match clock with frames (period, mm:ss:ff at 10 frames a second). The play's title is in the attacking
-team's color.
+team's color. A dashed amber *window ends* tick marks where the movement's (or team play's) own window ends; frames
+after it are padding for viewing only.
 
 ## Plays worth showing
 
@@ -543,3 +557,44 @@ team's color.
 - **Positions** are the match-sheet roles, with only left and right adjusted on screen.
 - **Where** uses the center of the opened space, which leans toward the middle of the pitch when space opens on both
   sides.
+- **Broadcast camera cuts.** The tracking is from broadcast video. When the camera cuts to a close-up, off-screen
+  players are extrapolated and can jump (review set 2, case R09: Ibusuki, Western United, P1 13:27). The model held up
+  in that case, but positions in those frames are estimates.
+- **Throw-ins** are kept on purpose (unlike corners, free kicks and goal kicks); short windows around them often give
+  no contours.
+- **Pass difficulty.** The open/contested call is a little generous: reviewers sometimes judged the suggested pass
+  harder than shown (review set 2: R12, R21, R29).
+- **Marginal pulls.** Small pulls where the expected position nearly overlaps the actual one are credited but hard to
+  see (R23). `DRAG_MIN_DEV` is the setting to raise at the next rescore.
+- **Second defenders.** The model sometimes misses a second pulled defender (about 1 in 4 reviewed cases, set 1 more
+  than set 2). `DRAG_MIN_SHARE` is the setting to lower at the next rescore.
+
+## Review findings
+
+Pooled over both blind review sets (60 cases, pipeline v8; "unsure" left out, 95% intervals):
+
+| question | answered | yes |
+|---|---|---|
+| Real movement | 51 | 96% (87–99%) |
+| Pulled a defender | 46 | 93% (82–98%) |
+| Opened usable space | 43 | 91% (78–96%) |
+| Tracking looks wrong | 58 | 0% (0–6%) |
+| Marked pulled defenders correct | 42 | 90% (78–96%) |
+| Model missed a pulled defender | 39 | 23% (13–38%) |
+| Contours are the space that opened | 42 | 88% (75–95%) |
+| Suggested teammate sensible | 44 | 91% (79–96%) |
+| Open / contested call right | 38 | 79% (64–89%) |
+
+Blind answers agree with the model 78% (pulled) and 79% (space); the model credits something the reviewer didn't see
+3% and 0% of the time. Set 2 alone: real 100%, marked defenders 95%, contested call 95%.
+
+Themes from the notes:
+- **"No contours"** (8 of set 2's cases) were all cases the model didn't credit (sampled to catch misses) or with poor
+  tracking. Review sets now require contours unless you tick the uncredited option, and the reveal says what the
+  model decided.
+- **Possession tagging** windows that run too long or a misassigned possession (R03, R07, R24): see Known limitations.
+- **Passes a bit harder than suggested** (R12, R21, R29): contested thresholds tightened (`LANE_CONTEST_P` 0.45, lane
+  risk now combines all defenders and the passer's turn).
+- **Marginal pulls / center-back drawn** (R18, R23) and **missed second defenders** (R25, R27): candidates for the
+  tuning rescore (`DRAG_MIN_DEV`, `DRAG_MIN_SHARE`).
+- **Showcase-quality cases:** R04, R16, R17, R19, R22, R30 (set 2).

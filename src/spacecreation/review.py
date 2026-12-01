@@ -102,13 +102,15 @@ def list_sets(core) -> list[str]:
 
 
 def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None, clock=None,
-            settled: float | None = 3.0, fresh_only: bool = True) -> str:
-    """Draw a fresh sample across every loaded match: the movements with the most space, random credited ones,
-    random ones the model did NOT credit (to catch misses) and some with poor tracking. Shuffled, so nothing about
-    the order gives the model's answer away. Set-piece restarts are left out, and so is unsettled possession
-    (a team spell on the ball shorter than `settled` seconds; None keeps it). With `fresh_only`, movements already in
-    an earlier set are skipped, so every set adds new cases and the sets can be pooled. `clock(match_id, frame)` labels
-    each case with its match clock."""
+            settled: float | None = 3.0, fresh_only: bool = True, team_plays=None, team_share: float = 0.2,
+            include_uncredited: bool = False) -> str:
+    """Draw a fresh sample across every loaded match. By default every case is something the model credits with
+    space, so it has contours to judge: individual movements (the most space, then random ones) and, if
+    `team_plays(match_id)` is given, about `team_share` team plays. With `include_uncredited`, it also draws movements
+    the model did NOT credit and some with poor tracking (to measure what it misses; those have no contours).
+    Set-piece restarts are left out, and so is unsettled possession (a team spell on the ball shorter than `settled`
+    seconds; None keeps it). With `fresh_only`, anything already in an earlier set is skipped, so sets can be pooled.
+    When a group runs short, the others fill the gap. `clock(match_id, frame)` labels each case."""
     R = core.RUNS
     R = R[R.kind.isin(["off_ball", "carry"])]
     for col in ("set_piece", "corner"):            # no set-piece restarts
@@ -117,8 +119,8 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
             break
     if settled and "poss_spell_s" in R:            # only settled possession (unknown spells kept)
         R = R[~(R.poss_spell_s < settled)]
-    if fresh_only:                                 # never re-draw a movement from an earlier set
-        seen = set()
+    seen = set()
+    if fresh_only:                                 # never re-draw anything from an earlier set
         for old in list_sets(core):
             c = pd.read_csv(root(core) / old / "cases.csv")
             seen |= set(zip(c.match_id.astype(int), c.player_id.astype(int), c.frame_start.astype(int)))
@@ -131,9 +133,28 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
     credited = good[(good.n_dragged > 0) & (good.created_opp_half > MIN_SPACE)]
     pools = {"top": credited.sort_values("created_opp_half", ascending=False).groupby("player_id").head(1).head(200),
              "random credited": credited, "random not credited": good[good.n_dragged == 0], "low data quality": poor}
+    strata = STRATA if include_uncredited else [("top", 0.35), ("random credited", 0.65)]
+
+    # team plays (only ones with space, so they have contours)
+    TP = pd.DataFrame()
+    n_team = int(round(n * team_share)) if team_plays is not None else 0
+    if n_team:
+        parts = []
+        for mid in sorted(R.match_id.unique()):
+            T = team_plays(int(mid))
+            if len(T):
+                parts.append(T.assign(match_id=int(mid), team_k=T.index))
+        if parts:
+            TP = pd.concat(parts, ignore_index=True)
+            TP = TP[TP.space > MIN_SPACE]
+            if seen:
+                TP = TP[[(int(m), -1, int(f)) not in seen for m, f in zip(TP.match_id, TP.frame_start)]]
+    n_team = min(n_team, len(TP))
+    n_ind = n - n_team
+
     picked, used = [], set()
-    for label, share in STRATA:
-        k = max(1, int(round(n * share)))
+    for label, share in strata:
+        k = max(1, int(round(n_ind * share)))
         pool = pools[label].drop(index=list(used), errors="ignore")
         if label == "top":
             take = pool.head(min(len(pool), k * 3))
@@ -142,29 +163,51 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
             take = pool.loc[rng.choice(pool.index, min(k, len(pool)), replace=False)] if len(pool) else pool
         used |= set(take.index)
         picked.append(take.assign(stratum=label))
-    S = pd.concat(picked).head(n)
-    # grouped by match (so moving between cases rarely reloads tracking), shuffled within each match
-    S = S.loc[rng.permutation(S.index)]
-    S = S.iloc[np.argsort(S.match_id.to_numpy(), kind="stable")]
-    clock = clock or event_clock(core)
+    S = pd.concat(picked)
+    short = n_ind - len(S)
+    if short > 0:                                   # a group ran short: fill from credited movements left over
+        rest = credited.drop(index=list(used), errors="ignore")
+        if len(rest):
+            S = pd.concat([S, rest.loc[rng.choice(rest.index, min(short, len(rest)), replace=False)].assign(
+                stratum="random credited")])
+    S = S.head(n_ind)
     names = core.mins["name"] if "name" in core.mins else pd.Series(dtype=str)
-    cases = pd.DataFrame({
-        "case_id": [f"R{k + 1:02d}" for k in range(len(S))],
-        "run_index": S.index, "match_id": S.match_id.values, "player_id": S.player_id.values,
-        "player": [names.get(p, str(p)) for p in S.player_id],
-        "team": [core.team_names.get(int(t), "") for t in S.team_id],
+    rows = pd.DataFrame({
+        "run_index": S.index, "match_id": S.match_id.values, "team_id": S.team_id.values,
+        "player_id": S.player_id.values, "player": [names.get(p, str(p)) for p in S.player_id],
         "kind": S.kind.values, "frame_start": S.frame_start.values, "frame_end": S.frame_end.values,
-        "clock": [clock(m, f) for m, f in zip(S.match_id, S.frame_start)],
-        # the model's own answers (never shown before the reveal)
         "stratum": S.stratum.values, "n_dragged": S.n_dragged.values,
         "created_opp_half": S.created_opp_half.fillna(0).values,
-        "runner_detected": (S.runner_detected.values if "runner_detected" in S else np.nan),
-        "pipeline_version": getattr(core, "PIPELINE_VERSION", "")})   # which model the reveal showed
+        "runner_detected": (S.runner_detected.values if "runner_detected" in S else np.nan)})
+    if n_team:
+        TP = TP.sort_values("space", ascending=False)
+        top_k = int(round(n_team * 0.35))
+        tk = TP.head(max(top_k * 3, top_k))
+        t1 = tk.loc[rng.choice(tk.index, min(top_k, len(tk)), replace=False)] if top_k and len(tk) else tk.iloc[0:0]
+        rest = TP.drop(index=t1.index)
+        t2 = rest.loc[rng.choice(rest.index, min(n_team - len(t1), len(rest)), replace=False)] if len(rest) else rest
+        TT = pd.concat([t1.assign(stratum="team play, top"), t2.assign(stratum="team play, random")])
+        drag = core.RUNS.n_dragged
+        rows = pd.concat([rows, pd.DataFrame({
+            "run_index": -1, "match_id": TT.match_id.values, "team_id": TT.team_id.values, "player_id": -1,
+            "player": [f"Team play ({int(m)} movements)" for m in TT.n_moves],
+            "kind": "team play", "frame_start": TT.frame_start.values, "frame_end": TT.frame_end.values,
+            "stratum": TT.stratum.values,
+            "n_dragged": [int(drag.reindex(list(mm)).fillna(0).sum()) for mm in TT.members],
+            "created_opp_half": TT.space.values, "runner_detected": np.nan})], ignore_index=True)
+    # grouped by match (so moving between cases rarely reloads tracking), shuffled within each match
+    rows = rows.iloc[rng.permutation(len(rows))]
+    rows = rows.iloc[np.argsort(rows.match_id.to_numpy(), kind="stable")].reset_index(drop=True)
+    clock = clock or event_clock(core)
+    rows.insert(0, "case_id", [f"R{k + 1:02d}" for k in range(len(rows))])
+    rows.insert(5, "team", [core.team_names.get(int(t), "") for t in rows.team_id])
+    rows.insert(9, "clock", [clock(m, f) for m, f in zip(rows.match_id, rows.frame_start)])
+    rows["pipeline_version"] = getattr(core, "PIPELINE_VERSION", "")      # which model the reveal showed
     name = name or time.strftime("review_%Y-%m-%d_%H%M%S")
     d = root(core) / name
     d.mkdir(parents=True, exist_ok=True)
-    cases.to_csv(d / "cases.csv", index=False)
-    pd.DataFrame({"case_id": cases.case_id, "revealed": False, "notes": "", "updated": ""}).to_csv(
+    rows.to_csv(d / "cases.csv", index=False)
+    pd.DataFrame({"case_id": rows.case_id, "revealed": False, "notes": "", "updated": ""}).to_csv(
         d / "answers.csv", index=False)
     return name
 

@@ -1267,6 +1267,8 @@ TARGET_AREA_FRAC = 0.6
 
 LANE_MARGIN_S = 0.5
 
+LANE_CONTEST_P = 0.45
+
 SPOT_MARGIN_S = 1.5
 
 TURN_S_PER_90 = 0.3
@@ -1282,6 +1284,8 @@ ATTR_DIST_M = 10.0
 ATTR_MAX_M = 25.0
 
 LEFT_SHARE = 0.35
+
+LEFT_MAX_MOVE_M = 2.0
 
 PULL_RULES_IN_SCORING = False
 
@@ -1368,11 +1372,11 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     else:
         lane_margin, p_lane, in_lane = 99.0, 0.0, 0
     p_spot = float(sig(spot_margin + SPOT_MARGIN_S))
-    contested = bool(p_lane > 0.5 or spot_margin < -SPOT_MARGIN_S)
+    contested = bool(p_lane > LANE_CONTEST_P or spot_margin < -SPOT_MARGIN_S)
     return dict(lane=round(p_lane, 3), spot=round(p_spot, 3), lane_defenders=in_lane, passer_turn_deg=round(p_ang),
                 lane_margin=round(lane_margin, 2), spot_margin=round(spot_margin, 2), pass_m=round(dist, 1),
                 t_ball=round(t_ball, 2), t_run=round(t_run, 2), t_def=round(t_def, 2), turn_deg=round(ang),
-                lane_cut=bool(p_lane > 0.5), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
+                lane_cut=bool(p_lane > LANE_CONTEST_P), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
                 contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
@@ -1984,7 +1988,7 @@ def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None):
     grow = (P1[d_col] - E1) - (P0[d_col] - E0)                           # how much further from his spot he got
     if np.linalg.norm(grow) > 1e-6:
         own = float((P1[d_col] - P0[d_col]) @ grow / (grow @ grow))      # share of that he made himself
-        if own < LEFT_SHARE:
+        if own < LEFT_SHARE and np.linalg.norm(disp) < LEFT_MAX_MOVE_M:   # ...and he barely moved himself
             return None, "left"
     seg = trk.pos[w0:i + 1] * s1["sign"]
     best, best_score, kind = None, 0.0, "pulled"

@@ -12,7 +12,8 @@ function openScore(b) {
 
 // Gray (contested) to the attacking team's color (open). Flat below 25 and above 75, the change in between.
 function suggestColor(b, teamHex) {
-  const s = openScore(b), x = Math.max(0, Math.min(1, (s - 0.25) / 0.5)), t = x * x * (3 - 2 * x);
+  // never fully gray: even the most contested keeps 35% of the team's color
+  const s = openScore(b), x = Math.max(0, Math.min(1, (s - 0.25) / 0.5)), t = 0.35 + 0.65 * x * x * (3 - 2 * x);
   const g = rgbOf(CONTESTED).split(",").map(Number), c = rgbOf(teamHex || C.ben).split(",").map(Number);
   const mix = g.map((v, i) => Math.round(v + (c[i] - v) * t));
   return "#" + mix.map(v => v.toString(16).padStart(2, "0")).join("");
@@ -233,15 +234,15 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       if (L.has("created")) {
         // with usable space available: strong lines = space a teammate can use, faint = opened but nobody gets there
         if (data.has_usable === undefined) data.has_usable = data.frames.some(fr => fr.usable);
+        // every space contour shares the suggestion's color: the attacking team's color when the best pass into the
+        // space is open, fading toward gray as it gets contested (same scale as the arrow)
+        const top = (f.bens || [])[0];
+        const uCol = rgbOf(top ? suggestColor(top, TC.att) : TC.att);
         if (data.has_usable) {
-          if (f.created) traces.push(contour(f.created, g, C.created, [0.08, 0.14], 0.45 * A, F, 1));
-          // usable space shares the suggestion's color: the attacking team's color when the best pass into it is
-          // open, fading to gray as it gets contested (same scale as the arrow)
-          const top = (f.bens || [])[0];
-          const uCol = rgbOf(top ? suggestColor(top, TC.att) : TC.att);
+          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * A, F, 1));
           if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], A, F, 2, 0.75, 1.45));
         } else if (f.created) {
-          traces.push(contour(f.created, g, C.created, [0.08, 0.14], A, F, 1.8));
+          traces.push(contour(f.created, g, uCol, [0.08, 0.14], A, F, 1.8));
         }
       }
       if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
@@ -321,7 +322,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
                        customdata: [["star", JSON.stringify(b)]],
                        hovertext: `${b.name}: best spot, ${Math.round(b.share * 100)}% of the usable space` +
                                   (b.contested ? ", contested" : "") + " (click for details)",
-                       marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 20 : 14, color: col,
+                       marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 15 : 11, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
         });
       }
@@ -338,7 +339,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
                        customdata: [["star", JSON.stringify(Object.assign({other: true}, b))]],
                        hovertext: `${b.name}: best spot in another pocket of opened space (${Math.round(b.pocket * 100)}% of it)` +
                                   (b.contested ? `, contested` : "") + " (click for details)",
-                       marker: {symbol: b.contested ? "star-open" : "star", size: 15, color: col,
+                       marker: {symbol: b.contested ? "star-open" : "star", size: 12, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
         });
       }
@@ -430,6 +431,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       for (const [k, lab] of Object.entries(data.marks || {}))
         if (!blind) marks[k] = {label: lab};
         else if (String(lab).includes("start")) marks[k] = {label: "start"};
+      // where the movement's own window ends (everything after is added for viewing): a distinct amber tick
+      if (data.window_end !== undefined && data.window_end !== null) {
+        const k = data.window_end, prev = marks[k] ? marks[k].label + " / " : "";
+        marks[k] = {label: prev + "window ends", style: {color: "#b45309", fontStyle: "italic", fontWeight: 600,
+                                                          borderLeft: "2px dashed #b45309", paddingLeft: "3px"}};
+      }
       const col = data.colors && data.colors.att;                 // the team on the ball, in its color
       const title = blind ? String(data.title || "").split(" (")[0] : data.title;   // no run-type label while blind
       return [data.frames.length - 1, marks, blind ? "" : data.summary, title, col ? {color: col} : {}];

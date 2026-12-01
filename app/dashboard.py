@@ -324,6 +324,9 @@ def stage_text(i, a, e, cut, peak):
     return s
 
 
+CONTOUR_LEAD_S = 2.0   # see precompute_play: how far before the start to look for space in short windows
+
+
 def precompute_play(idx):
     play = analyse_play(idx)
     run, ov, vac, pinfo = play["run"], play["ov"], play["vac"], play["pinfo"]
@@ -336,52 +339,63 @@ def precompute_play(idx):
     s_sign = trk.direction.get((team, int(trk.period[a])), 1)
     path = (trk.pos[a:e + 1, j_run] * s_sign).round(2).tolist()
 
-    frames, usable = [], {}
-    for i in idxs:
-        sc = ov["scenes"].get(i) or core.run_scene(c, run, i, with_created=True)
-        live = a <= i and (cut is None or i <= cut)
-        players, st = players_at(c, i, team)
-        exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
-        f = dict(i=i, clock=core.match_clock(trk, i), clockf=clock_ff(trk, i), stage=stage_text(i, a, e, cut, peak),
-                 poss_ok=bool(core.possession_check(st)),
-                 players=players, ball=r2(st["ball"]), runner=r2(sc["runner"]),
-                 exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
-                      for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)],
-                 pc=enc(sc["pc"]), live=bool(live))
-        if live:
-            f["created"] = enc(np.clip(sc["created"], 0, None) * c.value_grid, play["gmax"])
-            if i in ov["designed"]:
-                f["designed"] = enc(ov["designed"][i], ov["dmax"])
-            if i in ov["O"]:
-                f["prime"] = enc(ov["O"][i])
-            dragged = set(run.dragged_ids)
-            drag_ids = [int(trk.player_ids[k]) for k in st["dfn"] if trk.player_ids[k] in dragged
-                        and c.role.get(trk.player_ids[k]) != "GK"]
-            # [expected x, y, actual x, y, defender, the mover pulling him]
-            f["drag"] = [r2(list(ex) + list(now)) + [pid, *pull_credit(c, run, st, pid, i)]
-                         for ex, now, pid in zip(sc["drag_exp"], sc["drag_now"], drag_ids) if not np.isnan(ex[0])]
-            gain = np.clip(sc["created"], 0, None) * c.value_grid
-            if gain.sum() >= core.LIVE_MIN_FRAC * play["gpeak"]:
-                ben = core.find_beneficiary(c, run, i, sc["created"], **SUGGEST)
-                if ben is not None and ben.get("usable") is not None:
-                    usable[i] = ben["usable"]
-                if ben is not None:
-                    rk = ben["ranking"]
-                    rk = rk[(np.arange(len(rk)) < 5) | (rk.share.to_numpy() >= 0.05)]
-                    f["bens"] = [dict(pid=int(r.player_id), name=str(r.name), x0=round(float(sc["P"][int(r.col), 0]), 2),
-                                      y0=round(float(sc["P"][int(r.col), 1]), 2), x1=round(float(r.tx), 2),
-                                      y1=round(float(r.ty), 2), share=round(float(r.share), 3),
-                                      t=round(float(r.time_s), 1), first=round(float(r.ease), 2),
-                                      ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
-                                      contested=bool(r.contested), risk=getattr(r, "risk", None) or {})
-                                 for r in rk.itertuples()]
-                    f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
-            if i >= peak and vac.get("spot") is not None:
-                f["cover"] = [round(float(vac["spot"][0]), 2), round(float(vac["spot"][1]), 2), core.COVER_R, vac["cover"]]
-        if cut is not None and i >= cut and pinfo:
-            f["pass"] = r2(pinfo["target"])
-        f["opts"] = options_at(play["match"], team, int(trk.frames[i]))
-        frames.append(f)
+    def build(a_live):
+        frames, usable, any_space = [], {}, [False]
+        for i in idxs:
+            sc = ov["scenes"].get(i) or core.run_scene(c, run, i, with_created=True)
+            live = a_live <= i and (cut is None or i <= cut)
+            players, st = players_at(c, i, team)
+            exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
+            f = dict(i=i, clock=core.match_clock(trk, i), clockf=clock_ff(trk, i), stage=stage_text(i, a, e, cut, peak),
+                     poss_ok=bool(core.possession_check(st)),
+                     players=players, ball=r2(st["ball"]), runner=r2(sc["runner"]),
+                     exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
+                          for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)],
+                     pc=enc(sc["pc"]), live=bool(live))
+            if live:
+                f["created"] = enc(np.clip(sc["created"], 0, None) * c.value_grid, play["gmax"])
+                if i in ov["designed"]:
+                    f["designed"] = enc(ov["designed"][i], ov["dmax"])
+                if i in ov["O"]:
+                    f["prime"] = enc(ov["O"][i])
+                dragged = set(run.dragged_ids)
+                drag_ids = [int(trk.player_ids[k]) for k in st["dfn"] if trk.player_ids[k] in dragged
+                            and c.role.get(trk.player_ids[k]) != "GK"]
+                # [expected x, y, actual x, y, defender, the mover pulling him]
+                f["drag"] = [r2(list(ex) + list(now)) + [pid, *pull_credit(c, run, st, pid, i)]
+                             for ex, now, pid in zip(sc["drag_exp"], sc["drag_now"], drag_ids) if not np.isnan(ex[0])]
+                gain = np.clip(sc["created"], 0, None) * c.value_grid
+                any_space[0] = any_space[0] or gain.sum() > 0
+                if i < a:
+                    f["stage"] = "Before the movement's start (shown because its window is short)"
+                if gain.sum() >= core.LIVE_MIN_FRAC * play["gpeak"]:
+                    ben = core.find_beneficiary(c, run, i, sc["created"], **SUGGEST)
+                    if ben is not None and ben.get("usable") is not None:
+                        usable[i] = ben["usable"]
+                    if ben is not None:
+                        rk = ben["ranking"]
+                        rk = rk[(np.arange(len(rk)) < 5) | (rk.share.to_numpy() >= 0.05)]
+                        f["bens"] = [dict(pid=int(r.player_id), name=str(r.name), x0=round(float(sc["P"][int(r.col), 0]), 2),
+                                          y0=round(float(sc["P"][int(r.col), 1]), 2), x1=round(float(r.tx), 2),
+                                          y1=round(float(r.ty), 2), share=round(float(r.share), 3),
+                                          t=round(float(r.time_s), 1), first=round(float(r.ease), 2),
+                                          ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
+                                          contested=bool(r.contested), risk=getattr(r, "risk", None) or {})
+                                     for r in rk.itertuples()]
+                        f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
+                if i >= peak and vac.get("spot") is not None:
+                    f["cover"] = [round(float(vac["spot"][0]), 2), round(float(vac["spot"][1]), 2), core.COVER_R, vac["cover"]]
+            if cut is not None and i >= cut and pinfo:
+                f["pass"] = r2(pinfo["target"])
+            f["opts"] = options_at(play["match"], team, int(trk.frames[i]))
+            frames.append(f)
+        return frames, usable, any_space[0]
+
+    frames, usable, has_space = build(a)
+    # contours are required: a credited movement whose own window shows no space (a short window) is drawn from up to
+    # CONTOUR_LEAD_S before its start, only for such movements
+    if not has_space and int(run.n_dragged) > 0:
+        frames, usable, has_space = build(max(idxs[0], a - int(CONTOUR_LEAD_S * core.FPS)))
 
     umax = max((float(u.max()) for u in usable.values()), default=0.0)     # usable space, scaled to this play's peak
     if umax > 0:
@@ -421,7 +435,7 @@ def precompute_play(idx):
                       label=f"SkillCorner: {str(v.sk_subtype).replace('_', ' ')} run")
     return dict(kind="play", sk_run=sk_run, key=dict(match=play["match"], team=team, frames=idxs), title=f"{name(run.player_id)}: {kind}",
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
-                start=pos.get(a, 0), runner_path=path, a_pos=pos.get(a, 0), e_pos=pos.get(e, len(idxs) - 1),
+                window_end=pos.get(e), start=pos.get(a, 0), runner_path=path, a_pos=pos.get(a, 0), e_pos=pos.get(e, len(idxs) - 1),
                 movement="carry" if run.kind == "carry" else "run", runner=int(run.player_id),
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
                 roles=roles_now(c, idxs[0]))
@@ -626,9 +640,9 @@ def precompute_teamplay(mid, k):
             if f["i"] in usable:
                 f["usable"] = enc(usable[f["i"]], umax)
     marks = {}
-    for key, lab in ((i_start, "start"), (peak, "peak"), (i_pass if i_pass is not None and i_pass <= hi else i_end,
-                                                          "pass" if i_pass is not None else "end")):
-        if key in pos:
+    for key, lab in ((i_start, "start"), (peak, "peak"), (i_pass if i_pass is not None and i_pass <= hi else None,
+                                                          "pass")):
+        if key is not None and key in pos:          # the end of the window has its own tick (window_end)
             n = pos[key]
             marks[n] = f"{marks[n]} / {lab}" if n in marks else lab
     counts = {}
@@ -661,7 +675,7 @@ def precompute_teamplay(mid, k):
                 title=f"{core.team_names.get(team, '')}: team play, {len(abnormal)} movement"
                       f"{'s' if len(abnormal) != 1 else ''}",
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
-                start=pos.get(i_start, 0), paths=paths, runner_path=[], a_pos=0, e_pos=0, movement=None, runner=None,
+                window_end=pos.get(i_end), start=pos.get(i_start, 0), paths=paths, runner_path=[], a_pos=0, e_pos=0, movement=None, runner=None,
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
                 roles=roles_now(c, idxs[0]))
 
@@ -825,8 +839,8 @@ position and phase of play, learned from the other matches. Being pulled is not 
 **Pulled.** A defender moving away from that spot, further over time, while nobody covers it, in response to a
 movement that stands out from his team's own shift. Keepers never count, and there is no space behind the keeper. The
 line goes to whoever best explains his movement (moving the same way, staying close): a mover, or the player on the
-ball when he was drawn to press it. No line when he simply didn't track back (his spot moved away from him) or when
-no mover nearby explains it.
+ball when he was drawn to press it. No line when he simply didn't track back (his spot moved away from him while he
+barely moved) or when no mover nearby explains it.
 
 **Movers.** Players whose movement stands out from their team's shift (black ring). A team play groups one team's
 movers in the same moment.
@@ -836,10 +850,10 @@ faint where nobody can. The star is the best spot, inside the opened space, for 
 smaller star marks the best runner into another separate pocket of opened space. Never suggested: a mover for space
 his own pull opened, the player on the ball, anyone in an offside position, center-backs and keepers.
 
-**Contested.** Whether a pass played into the spot now would work. Two checks: the **pass's path** (could a
-defender reach a point on it at least 0.5 s before the ball, given where he is and how he's moving?) and the **spot**
+**Contested.** Whether a pass played into the spot now would work. Two checks: the **pass's path** (is the chance
+that some defender cuts it out, all defenders combined and counting the passer's turn, over 45%?) and the **spot**
 (could a defender get there more than 1.5 s before the receiver can take the ball, counting the time he needs to turn
-if he is running the other way?). Either one makes it contested. The arrow fades from the team's color (open) to gray (contested), changing
+if he is running the other way?). Either one makes it contested. The arrow and the space contours fade from the team's color (open) toward gray (contested), changing
 most between 25 and 75 on a 0-100 openness score; contested ones are dotted with a hollow star. Click a star for its
 numbers. *Gets there first* is a separate number: the runner's chance of beating every defender to the spot.
 
@@ -849,15 +863,17 @@ of the defense's half, the final third, the penalty box. Lists and the zone repo
 space is scored); a play's summary gives the center at its peak.
 
 **Timeline.** Every play is shown for at least 5 seconds; frames outside the movement's own window are context only.
-*Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments.
+*Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments; the dashed amber *window ends* tick marks
+the end of the movement's own window. When a short window would show no space, the drawing starts up to 2 s early.
 
 **Positions** are the match-sheet roles, with left and right swapped when a player has been playing on the other
-side for the last 45 s. **Corner-kick deliveries** are left out; the play that follows still counts.
+side for the last 45 s. **Set pieces** (corners, free kicks, goal kicks; not throw-ins) are left out; the play that follows still counts.
 
 **Limitations.** Possession comes from SkillCorner's tags; when a defender is closest to the ball a note appears and
 suggestions may be off. Offside is judged from positions at that frame. Team-play totals add each mover's space, so
 two movers pulling the same defender count it twice. Tracking has no ball height, and very occasionally a player isn't
-tracked correctly (a "ghost" passer, for example).
+tracked correctly (a "ghost" passer, for example); when the broadcast camera cuts to a close-up, off-screen
+players can jump.
 """
 
 
@@ -936,6 +952,8 @@ app.layout = html.Div(className="shell", children=[
                     dcc.Input(id="review-n", type="number", min=5, max=200, step=1, value=30, className="review-n"),
                     html.Button("Draw a new review set", id="review-new", className="primary"),
                 ]),
+                dcc.Checklist([{"label": "Also draw movements the model didn't credit (no contours; measures misses)",
+                                "value": "uncredited"}], [], id="review-uncredited", className="review-stage"),
                 html.Div(id="review-bar", className="review-bar", style={"display": "none"},
                          children=[html.Div(className="review-bar-fill"), html.Span("Drawing a new set…")]),
                 html.Div(id="review-set-status", className="plays-status"),
@@ -1004,6 +1022,8 @@ app.layout = html.Div(className="shell", children=[
                 html.Div(id="review-qs-revealed", className="review-qs"),
                 dcc.Textarea(id="review-notes", placeholder="Notes (good examples for the video, odd cases…)",
                              className="review-notes"),
+                html.Div(className="review-nav", children=[html.Button("← Previous", id="review-prev2"),
+                                                           html.Button("Next →", id="review-next2")]),
                 html.Div(id="review-saved", className="review-saved"),
                 html.Details(className="review-box", children=[
                     html.Summary("Results so far"),
@@ -1203,12 +1223,13 @@ app.clientside_callback("function (n) { return n ? {} : window.dash_clientside.n
 @app.callback(Output("review-set", "options"), Output("review-set", "value"), Output("review-set-status", "children"),
               Output("review-bar", "style", allow_duplicate=True),
               Input("mode", "value"), Input("review-new", "n_clicks"), State("review-n", "value"),
-              State("review-set", "value"), prevent_initial_call="initial_duplicate")
-def review_sets(mode, new, n, current):
+              State("review-set", "value"), State("review-uncredited", "value"), prevent_initial_call="initial_duplicate")
+def review_sets(mode, new, n, current, uncredited):
     msg = ""
     if dash_ctx.triggered_id == "review-new":
         try:
-            current = review.new_set(core, int(n or 30))
+            current = review.new_set(core, int(n or 30), team_plays=team_plays_for_match,
+                                     include_uncredited="uncredited" in (uncredited or []))
             msg = f"New set {current} drawn from {core.RUNS.match_id.nunique()} matches."
         except Exception as exc:
             msg = f"Couldn't draw a set: {exc!r}"
@@ -1233,9 +1254,10 @@ def review_list(name, _saved):
               Output("blind", "data", allow_duplicate=True), Output("selected", "data", allow_duplicate=True),
               Output("load-status", "children", allow_duplicate=True),
               Input("reviewcases", "active_cell"), Input("review-prev", "n_clicks"), Input("review-next", "n_clicks"),
+              Input("review-prev2", "n_clicks"), Input("review-next2", "n_clicks"),
               State("reviewcases", "derived_viewport_data"), State("reviewcases", "data"),
               State("review-case", "data"), State("review-set", "value"), prevent_initial_call=True)
-def review_open(cell, _prev, _next, view, rows, cur, name):
+def review_open(cell, _prev, _next, _prev2, _next2, view, rows, cur, name):
     if not name or not rows:
         return (no_update,) * 5
     ids = [r["case_id"] for r in rows]
@@ -1245,15 +1267,24 @@ def review_open(cell, _prev, _next, view, rows, cur, name):
         cid = view[cell["row"]]["case_id"]
     else:
         k = ids.index(cur["case_id"]) if cur and cur.get("set") == name and cur["case_id"] in ids else -1
-        k = k - 1 if dash_ctx.triggered_id == "review-prev" else k + 1
+        k = k - 1 if dash_ctx.triggered_id in ("review-prev", "review-prev2") else k + 1
         cid = ids[max(0, min(k, len(ids) - 1))]
     C = review.cases(core, name).set_index("case_id")
-    idx = review.run_index(core, C.loc[cid].rename(cid))
-    if idx is None:
-        return no_update, no_update, no_update, no_update, f"{cid}: this movement isn't in the current results"
+    case = C.loc[cid].rename(cid)
+    if case.kind == "team play":                    # find the team play again by team and start frame
+        T = team_plays_for_match(int(case.match_id))
+        m = T[T.team_id == case.team_id] if "team_id" in case else T
+        if not len(m):
+            return no_update, no_update, no_update, no_update, f"{cid}: this team play isn't in the current results"
+        k = (m.frame_start - int(case.frame_start)).abs().idxmin()
+        play = precompute_teamplay(int(case.match_id), k)
+    else:
+        idx = review.run_index(core, case)
+        if idx is None:
+            return no_update, no_update, no_update, no_update, f"{cid}: this movement isn't in the current results"
+        play = precompute_play(idx)
     revealed = str(review.answers(core, name).at[cid, "revealed"]).lower() == "true"
-    return (fresh(precompute_play(idx)), dict(set=name, case_id=cid, n=len(ids), k=ids.index(cid) + 1),
-            not revealed, None, "")
+    return (fresh(play), dict(set=name, case_id=cid, n=len(ids), k=ids.index(cid) + 1), not revealed, None, "")
 
 
 @app.callback(Output("blind", "data", allow_duplicate=True), Input("review-reveal", "n_clicks"),
