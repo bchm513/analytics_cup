@@ -47,7 +47,7 @@ def _attacking_half(runs: pd.DataFrame) -> pd.DataFrame:
 # edges of the penalty box (20.16 m from the middle) and of the six-yard box widened to the penalty arc (9.16 m).
 LANES = [("right_wing", "right wing"), ("right_half_space", "right half-space"), ("center", "center"),
          ("left_half_space", "left half-space"), ("left_wing", "left wing")]
-DEPTHS = [("middle_third", "middle third"), ("final_third", "final third"), ("penalty_box", "penalty box")]
+DEPTHS = [("middle_third", "middle third of defense's half"), ("final_third", "final third"), ("penalty_box", "penalty box")]
 LANE_EDGES = [-20.16, -9.16, 9.16, 20.16]
 
 
@@ -61,31 +61,47 @@ def zone_index(points: np.ndarray, length: float = 105.0):
     return lane, depth
 
 
+def space_center(maps: np.ndarray):
+    """Center (x, y) of the opened space in the opponent's half, for each row of coarse value-weighted maps."""
+    pts = core.COARSE.points
+    m = np.clip(maps, 0, None) * (pts[:, 0] > core.HALF_X)[None]
+    tot = m.sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cx = np.where(tot > 0, (m * pts[:, 0]).sum(1) / tot, np.nan)
+        cy = np.where(tot > 0, (m * pts[:, 1]).sum(1) / tot, np.nan)
+    return cx, cy
+
+
+def zone_of(x, y, length: float = 105.0):
+    """Lane and depth labels for points in the attacking frame ("" where there is no point or it is in the own half)."""
+    x, y = np.atleast_1d(np.asarray(x, float)), np.atleast_1d(np.asarray(y, float))
+    ok = np.isfinite(x) & np.isfinite(y)
+    lane, depth = zone_index(np.stack([np.nan_to_num(x), np.nan_to_num(y)], 1), length)
+    lanes = np.where(ok, np.array([l for _, l in LANES])[lane], "")
+    depths = np.where(ok & (depth >= 0), np.array([d for _, d in DEPTHS])[np.clip(depth, 0, 2)], "")
+    return lanes, depths
+
+
 def space_zones(runs: pd.DataFrame) -> pd.DataFrame:
-    """Split each movement's space in the opponent's half into 5 lanes and 3 depths (columns sp_<zone>), and label
-    where most of it opens (space_lane, space_depth, space_where)."""
+    """Where each movement's space opens: the lane and depth of the center of its opened space in the opponent's
+    half (space_x, space_y, space_lane, space_depth, space_where). The movement's whole space in the opponent's half
+    is credited to that zone (columns sp_<zone>), so lanes and depths each add up to created_opp_half."""
     if "defence_map" not in runs or "sp_center" in runs:
         return runs
-    lane, depth = zone_index(core.COARSE.points)
-    ok = runs.defence_map.notna()
+    ok = runs.defence_map.notna().to_numpy()
     dm = np.zeros((len(runs), len(core.COARSE.points)))
     if ok.any():
-        dm[ok.to_numpy()] = np.clip(np.stack(runs.defence_map[ok].values), 0, None)
-    dm[:, depth < 0] = 0                                     # opponent's half only, like created_opp_half
-    tot = dm.sum(1)
+        dm[ok] = np.stack(runs.defence_map[ok].values)
+    cx, cy = space_center(dm)
     total = runs.created_opp_half.fillna(0).to_numpy()
-    lane_space = np.stack([dm[:, lane == k].sum(1) for k in range(5)], 1)
-    depth_space = np.stack([dm[:, depth == k].sum(1) for k in range(3)], 1)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        lane_space = np.where(tot[:, None] > 0, lane_space / tot[:, None], 0) * total[:, None]
-        depth_space = np.where(tot[:, None] > 0, depth_space / tot[:, None], 0) * total[:, None]
-    for k, (key, _) in enumerate(LANES):
-        runs["sp_" + key] = lane_space[:, k]
-    for k, (key, _) in enumerate(DEPTHS):
-        runs["sp_" + key] = depth_space[:, k]
-    has = total > 0
-    runs["space_lane"] = np.where(has, np.array([l for _, l in LANES])[lane_space.argmax(1)], "")
-    runs["space_depth"] = np.where(has, np.array([d for _, d in DEPTHS])[depth_space.argmax(1)], "")
+    has = (total > 0) & np.isfinite(cx)
+    lanes, depths = zone_of(np.where(has, cx, np.nan), np.where(has, cy, np.nan))
+    runs["space_x"], runs["space_y"] = np.where(has, cx, np.nan), np.where(has, cy, np.nan)
+    runs["space_lane"], runs["space_depth"] = lanes, depths
+    for key, lab in LANES:
+        runs["sp_" + key] = np.where(lanes == lab, total, 0.0)
+    for key, lab in DEPTHS:
+        runs["sp_" + key] = np.where(depths == lab, total, 0.0)
     runs["space_where"] = np.where(has, runs.space_lane + ", " + runs.space_depth, "")
     return runs
 

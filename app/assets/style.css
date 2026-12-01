@@ -141,3 +141,10 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .moment table th:first-child, .moment table td:first-child { width: 2.5em; text-align: right; padding-right: 10px; }
 
 .moment .contested { font-size: 11px; color: #7c8a83; border: 1px solid #b9c2bd; border-radius: 8px; padding: 0 6px; margin-left: 4px; font-weight: 500; }
+.moment .pocket { font-size: 11px; color: #1f7a6a; border: 1px solid #9cc9bf; border-radius: 8px; padding: 0 6px; margin-left: 4px; font-weight: 500; }
+.moment .possnote { font-size: 12px; color: #8a5a00; background: #fff6e0; border-radius: 6px; padding: 6px 10px; }
+
+.about { margin: 0 18px 4px; background: #ffffff; border: 1px solid #dfe5e1; border-radius: 10px; padding: 8px 14px; }
+.about summary { cursor: pointer; font-weight: 600; font-size: 14px; color: #1f7a6a; }
+.about-body { columns: 2 420px; column-gap: 32px; font-size: 13px; line-height: 1.45; }
+.about-body p { margin: 8px 0; break-inside: avoid; }

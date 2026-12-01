@@ -1188,6 +1188,8 @@ REACTION_S, VMAX, ARRIVAL_SIGMA = 0.7, 7.0, 0.45
 
 GIF_PRE_S, GIF_POST_S = 2.5, 3.0
 
+MIN_VIEW_S = 5.0
+
 PAUSE_START_S, PAUSE_PEAK_S = 0.8, 2.5
 
 PEAK_SEARCH_S = 2.0
@@ -1222,19 +1224,84 @@ SUGGEST_CORE_FRAC = 0.25
 
 SUGGEST_FREE_FLOOR = 0.15
 
-CONTESTED_EASE = 0.3
+POCKET_FRAC = 0.10
 
-def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0) -> dict | None:
+POCKET_MIN_SHARE = 0.12
+
+MAX_POCKETS = 3
+
+OFFSIDE_TOL_M = 0.5
+
+CARRIER_R_M = 2.0
+
+BALL_SPEED = 15.0
+
+BALL_LAUNCH_S = 0.3
+
+CONTEST_MARGIN_S = 0.3
+
+def offside_mask(st, att):
+    """Which of these attackers (indices into st) stand in an offside position: in the opponent's half, ahead of the
+    ball and ahead of the second-last defender (attacking toward +x)."""
+    P, ball = st["pos"], st["ball"]
+    dx = np.sort(P[st["dfn"], 0])[::-1]
+    line = dx[1] if len(dx) > 1 else -np.inf
+    x = P[att, 0]
+    return (x > 0) & (x > ball[0] + OFFSIDE_TOL_M) & (x > line + OFFSIDE_TOL_M)
+
+def ball_carrier(st, trk):
+    """The attacker on the ball (closest to it, within CARRIER_R_M), or None."""
+    P, ball = st["pos"], st["ball"]
+    if not len(st["att"]) or np.isnan(ball).any():
+        return None
+    d = np.linalg.norm(P[st["att"]] - ball, axis=1)
+    k = int(np.nanargmin(d))
+    return int(trk.player_ids[st["att"][k]]) if d[k] <= CARRIER_R_M else None
+
+def possession_check(st):
+    """False when the closest player to the ball (within CARRIER_R_M) is a defender: the possession tag may be off."""
+    P, ball = st["pos"], st["ball"]
+    if np.isnan(ball).any():
+        return True
+    da = np.linalg.norm(P[st["att"]] - ball, axis=1).min() if len(st["att"]) else np.inf
+    dd = np.linalg.norm(P[st["dfn"]] - ball, axis=1).min() if len(st["dfn"]) else np.inf
+    return not (dd <= CARRIER_R_M and dd < da)
+
+def opened_pockets(ctx, opened):
+    """Separate pockets of opened space: connected areas above POCKET_FRAC of the peak, each holding at least
+    POCKET_MIN_SHARE of the opened space (largest first, at most MAX_POCKETS). Returns a list of boolean cell masks."""
+    from scipy.ndimage import label
+    g = ctx.grid
+    if opened.max() <= 0:
+        return []
+    lab, n = label((opened >= POCKET_FRAC * opened.max()).reshape(g.ny, g.nx))
+    lab = lab.ravel()
+    tot = opened.sum()
+    masks = [lab == k for k in range(1, n + 1)]
+    masks = [m for m in masks if opened[m].sum() >= POCKET_MIN_SHARE * tot]
+    return sorted(masks, key=lambda m: -opened[m].sum())[:MAX_POCKETS]
+
+def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
+                     offside=False, exclude_carrier=False) -> dict | None:
     """Teammates who can use the opened space. Each spot counts by
     (space created there) × value × how free it is now (attacking control above 0.5, no defender within 3 m)
     × his chance of getting there first × (reduced if another teammate is already there).
-    Returns the main beneficiary plus a ranking with each teammate's best target spot."""
+    Returns the main beneficiary plus a ranking with each teammate's best target spot.
+    Dashboard options (scoring uses the defaults): core_frac keeps targets inside the opened space; free_floor lets
+    contested space still count; pockets finds each separate pocket of opened space and its best runner; offside and
+    exclude_carrier leave out players in an offside position and the player on the ball."""
     trk, pts = ctx.trk, ctx.grid.points
     st = frame_state(trk, i, run.team_id)
     excl = set(int(p) for p in exclude_pids) | {int(run.player_id)}
+    if exclude_carrier:
+        car = ball_carrier(st, trk)
+        if car is not None:
+            excl.add(car)
     att = np.array([k for k in st["att"] if int(trk.player_ids[k]) not in excl
                     and ROLE_GROUP.get(ctx.role.get(trk.player_ids[k]), "OTHER") not in BEN_EXCLUDE_GROUPS
                     and ctx.role.get(trk.player_ids[k]) != "GK"])
+    if offside and len(att):
+        att = att[~offside_mask(st, att)]
     if len(att) == 0:
         return None
     P, V, ball = st["pos"], st["vel"], st["ball"]
@@ -1246,7 +1313,15 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     openness = np.clip((d_def - DEF_CLEAR_M) / (OPEN_SCALE_M - DEF_CLEAR_M), 0, 1)   # 0 within 3 m, 1 from 6 m
     free = control_free * openness
     opened = np.clip(created, 0, None) * ctx.value_grid
-    in_core = opened >= core_frac * opened.max() if (core_frac and opened.max() > 0) else np.ones(len(pts), bool)
+    pocket_masks = opened_pockets(ctx, opened) if pockets else []
+    if pocket_masks:                       # inside the opened space: the core of each pocket
+        in_core = np.zeros(len(pts), bool)
+        for m in pocket_masks:
+            in_core |= m & (opened >= (core_frac or 0) * opened[m].max())
+    elif core_frac and opened.max() > 0:
+        in_core = opened >= core_frac * opened.max()
+    else:
+        in_core = np.ones(len(pts), bool)
     free_used = free_floor + (1 - free_floor) * free          # free_floor > 0: contested space still counts a little
     gain = (np.clip(created, 0, None) ** W_SPACE) * (ctx.value_grid ** W_VALUE) * (free_used ** W_FREE) * in_core
     if gain.sum() <= 0:
@@ -1261,6 +1336,14 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     benefit = score.sum(1) * ctx.grid.cell_area
     if benefit.max() <= 0:
         return None
+    # Contested, from the passer's view: a pass played into the spot now travels from the ball at BALL_SPEED. The spot
+    # is contested when a defender can get there clearly before the ball (CONTEST_MARGIN_S). Whether the runner beats
+    # the defenders there is a separate number (ease, "gets there first").
+    t_ball = BALL_LAUNCH_S + np.linalg.norm(pts - ball, axis=1) / BALL_SPEED
+
+    def is_contested(r, c):
+        return bool(t_def[c] < t_ball[c] - CONTEST_MARGIN_S)
+
     best_c = np.argmax(score, axis=1)                                   # each teammate's best spot
     rows = np.arange(len(att))
     ranking = pd.DataFrame({"player_id": trk.player_ids[att], "col": att, "benefit": benefit,
@@ -1268,17 +1351,37 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                             "tx": pts[best_c, 0], "ty": pts[best_c, 1], "time_s": t_att[rows, best_c],
                             "ease": ease[rows, best_c],
                             "dist_m": np.linalg.norm(pts[best_c] - P[att], axis=1),
-                            "control_at_spot": pc[best_c], "nearest_def_m": d_def[best_c]}
+                            "control_at_spot": pc[best_c], "nearest_def_m": d_def[best_c],
+                            "free_at_spot": free[best_c],
+                            "contested": [is_contested(r, c) for r, c in zip(rows, best_c)]}
                            ).sort_values("benefit", ascending=False)
-    ranking["free_at_spot"] = free[ranking.col.map(dict(zip(att, best_c))).to_numpy()]
-    ranking["contested"] = ranking.ease < CONTESTED_EASE
     ranking["name"] = ranking.player_id.map(mins["name"])
     top = ranking.iloc[0]
+    found_pockets = []
+    if len(pocket_masks) > 1:              # the best runner into each pocket (a different player for each)
+        used = set()
+        tot = opened.sum()
+        for m in pocket_masks:
+            sub = score * m[None]
+            order = np.argsort(-sub.max(1))
+            r = next((r for r in order if sub[r].max() > 0 and int(trk.player_ids[att[r]]) not in used), None)
+            if r is None:
+                continue
+            c = int(np.argmax(sub[r]))
+            pid = int(trk.player_ids[att[r]])
+            used.add(pid)
+            found_pockets.append(dict(player_id=pid, name=mins["name"].get(pid, str(pid)), col=int(att[r]),
+                                      tx=float(pts[c, 0]), ty=float(pts[c, 1]), time_s=float(t_att[r, c]),
+                                      ease=float(ease[r, c]), contested=is_contested(r, c),
+                                      score=float(sub[r, c]), pocket_share=float(opened[m].sum() / tot),
+                                      cx=float((opened[m] * pts[m, 0]).sum() / opened[m].sum()),
+                                      cy=float((opened[m] * pts[m, 1]).sum() / opened[m].sum())))
     return dict(col=int(top.col), player_id=int(top.player_id), name=top["name"], target=np.array([top.tx, top.ty]),
                 benefit=float(top.benefit), share=float(top.share), time_s=float(top.time_s), ease=float(top.ease),
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i),
-                usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)], contested=bool(top.contested))
+                usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)], contested=bool(top.contested),
+                pockets=found_pockets)
 
 def draw_pitch(ax, L=105, W=68, color="#999"):
     ax.plot([-L / 2, L / 2, L / 2, -L / 2, -L / 2], [-W / 2, -W / 2, W / 2, W / 2, -W / 2], color=color, lw=1)
@@ -1388,11 +1491,22 @@ def space_peak(ctx, run, step: int = 2):
     k = int(np.argmax(vals)) if len(vals) else 0
     return (int(idxs[k]) if len(idxs) else e), (vals[k] if vals else 0.0)
 
+def pad_window(trk, lo, hi, ref):
+    """Widen a viewing window [lo, hi] to at least MIN_VIEW_S, adding context equally before and after (same period
+    as frame `ref`). Viewing only: nothing outside the movement's own window is scored."""
+    same = np.flatnonzero(trk.period == trk.period[ref])
+    need = int(MIN_VIEW_S * FPS) - (hi - lo + 1)
+    if need > 0:
+        lo, hi = lo - need // 2 - need % 2, hi + need // 2
+    lo, hi = max(lo, int(same[0])), min(hi, int(same[-1]))
+    return int(lo), int(hi)
+
 def gif_window(ctx, run, peak):
     trk = ctx.trk
     a, e = int(run.idx_start), int(run.idx_end)
     lo = max(a - int(GIF_PRE_S * FPS), 0)
     hi = min(max(e, peak) + int(GIF_POST_S * FPS), len(trk.frames) - 1)
+    lo, hi = pad_window(trk, lo, hi, a)
     idxs = np.arange(lo, hi + 1)
     return idxs[trk.period[idxs] == trk.period[a]]
 
@@ -1807,6 +1921,11 @@ def team_play_beneficiaries(ctx, tp, i, created, movers, scene=None, **kw):
                .drop_duplicates("player_id"))
     ranking["share"] = ranking.benefit / max(ranking.benefit.sum(), 1e-12)
     top = ranking.iloc[0]
+    pockets = []
+    for pk in sorted((pk for b in found for pk in b.get("pockets", [])), key=lambda pk: -pk["score"]):
+        if all(np.hypot(pk["cx"] - q["cx"], pk["cy"] - q["cy"]) > 8 and pk["player_id"] != q["player_id"]
+               for q in pockets):
+            pockets.append(pk)
     stack = np.vstack([b["usable"] for b in found])
     owners = np.vstack([b["owner"] for b in found])
     pick = np.argmax(stack, axis=0)
@@ -1814,7 +1933,7 @@ def team_play_beneficiaries(ctx, tp, i, created, movers, scene=None, **kw):
                 benefit=float(top.benefit), share=float(top.share), time_s=float(top.time_s), ease=float(top.ease),
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i), usable=stack.max(0), owner=owners[pick, np.arange(stack.shape[1])],
-                contested=bool(top.contested))
+                contested=bool(top.contested), pockets=pockets[:MAX_POCKETS])
 
 OVERLAP_MIN = 0.25
 

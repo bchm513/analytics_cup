@@ -12,6 +12,7 @@ whole play in one request.
 from __future__ import annotations
 
 import argparse
+import time
 import os
 import sys
 from functools import lru_cache
@@ -341,6 +342,7 @@ def precompute_play(idx):
         players, st = players_at(c, i, team)
         exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
         f = dict(i=i, clock=core.match_clock(trk, i), stage=stage_text(i, a, e, cut, peak),
+                 poss_ok=bool(core.possession_check(st)),
                  players=players, ball=r2(st["ball"]), runner=r2(sc["runner"]),
                  exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
                       for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)],
@@ -372,6 +374,7 @@ def precompute_play(idx):
                                       ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
                                       contested=bool(r.contested))
                                  for r in rk.itertuples()]
+                    f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
             if i >= peak and vac.get("spot") is not None:
                 f["cover"] = [round(float(vac["spot"][0]), 2), round(float(vac["spot"][1]), 2), core.COVER_R, vac["cover"]]
         if cut is not None and i >= cut and pinfo:
@@ -399,7 +402,8 @@ def precompute_play(idx):
                f"{kind} at {core.match_clock(trk, a)}",
                "",
                f"Space created: **{run.created:.3f}** ({run.created_opp_half:.3f} in the opponent's half)",
-               f"Space peaks at {core.match_clock(trk, peak)}",
+               f"Space peaks at {core.match_clock(trk, peak)}" + where_at_peak(c, (ov["scenes"].get(peak) or
+                                                                                core.run_scene(c, run, peak, with_created=True))["created"]),
                (f"Prime window: {core.match_clock(trk, ov['w0'])} to {core.match_clock(trk, ov['w1'])}"
                 if ov["pmax"] > 0 else "No prime space (designed and real space never overlap)"),
                core.cover_text(vac) or "No vacated defender spot",
@@ -452,7 +456,23 @@ def team_plays_for_match(mid):
 
 
 # Suggestions point into the opened space; contested space is still suggested, flagged as contested
-SUGGEST = dict(core_frac=core.SUGGEST_CORE_FRAC, free_floor=core.SUGGEST_FREE_FLOOR)
+SUGGEST = dict(core_frac=core.SUGGEST_CORE_FRAC, free_floor=core.SUGGEST_FREE_FLOOR, pockets=True, offside=True,
+               exclude_carrier=True)
+
+
+def pocket_arrows(ben, P_of):
+    """Extra suggestions: the best runner into each other pocket of opened space (not the main star's pocket)."""
+    out = []
+    t = ben["target"]
+    for pk in ben.get("pockets", []):
+        if pk["player_id"] == ben["player_id"] or np.hypot(pk["tx"] - t[0], pk["ty"] - t[1]) < 8:
+            continue
+        x0, y0 = P_of(pk["col"])
+        out.append(dict(pid=pk["player_id"], name=str(pk["name"]), x0=round(x0, 2), y0=round(y0, 2),
+                        x1=round(pk["tx"], 2), y1=round(pk["ty"], 2), t=round(pk["time_s"], 1),
+                        first=round(pk["ease"], 2), contested=bool(pk["contested"]),
+                        pocket=round(pk["pocket_share"], 2)))
+    return out
 
 
 def precompute_teamplay(mid, k):
@@ -464,6 +484,7 @@ def precompute_teamplay(mid, k):
     same = np.flatnonzero(trk.period == trk.period[i_start])
     lo = int(max(i_start - core.TEAMPLAY_LEAD_S * core.FPS, same[0]))
     hi = int(min(i_end + core.TEAMPLAY_BUFFER_S * core.FPS, same[-1]))
+    lo, hi = core.pad_window(trk, lo, hi, i_start)           # at least MIN_VIEW_S on screen (context only)
     idxs = list(range(lo, hi + 1))
     tpd = dict(team_id=team, match_id=int(mid), members=list(tp.members))
     sign = trk.direction.get((team, int(trk.period[i_start])), 1)
@@ -507,6 +528,7 @@ def precompute_teamplay(mid, k):
         if live and i < peak:
             stage += f", space peaks in {(peak - i) / core.FPS:.1f} s"
         f = dict(i=i, clock=core.match_clock(trk, i), stage=stage, players=players, ball=r2(st["ball"]),
+                 poss_ok=bool(core.possession_check(st)),
                  exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
                       for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)],
                  pc=enc(sc["pc"]), live=bool(live), movers=sorted(sc["movers"]) if live else [])
@@ -527,6 +549,7 @@ def precompute_teamplay(mid, k):
                                       ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
                                       contested=bool(r.contested))
                                  for r in rk.itertuples()]
+                    f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
         if pass_row is not None and i_pass is not None and i >= i_pass:
             f["pass"] = [round(float(pass_row.target_x), 2), round(float(pass_row.target_y), 2)]
         f["opts"] = options_at(mid, team, int(trk.frames[i]))
@@ -556,12 +579,13 @@ def precompute_teamplay(mid, k):
                 if counts else "Nobody moved differently from the team in this play"),
                "",
                f"Defenders pulled out of position: **{n_pulled}**",
-               f"Space peaks at {core.match_clock(trk, peak)}",
+               f"Space peaks at {core.match_clock(trk, peak)}" + where_at_peak(c, scenes[peak]["created"]),
                (f"Ball played at {core.match_clock(trk, i_pass)}: {name(int(pass_row.player_id))} to "
                 f"{name(int(pass_row.target_id))}, {'completed' if pass_row.completed else 'not completed'}"
                 if pass_row is not None else "No pass: the play ends without one"),
                "",
-               "A mover is never suggested for space his own pull opened; center-backs and keepers are never suggested."]
+               "Never suggested: a mover for space his own pull opened, the player on the ball, anyone in an offside "
+               "position, center-backs and keepers."]
     sk_n = int(VERIFY.loc[[m for m in abnormal if m in VERIFY.index], "sk"].sum()) if abnormal else 0
     hits = [m for m in abnormal if verify_mask("hit").get(m, False)]
     summary += ["", "**Checks against known examples**",
@@ -641,11 +665,11 @@ precompute_free = _with_colours(precompute_free)
 # Space zones for the list and its filter (see loader.space_zones)
 SHORT_LANE = {"left wing": "L wing", "left half-space": "L half", "center": "Center", "right half-space": "R half",
               "right wing": "R wing"}
-SHORT_DEPTH = {"middle third": "mid", "final third": "final", "penalty box": "box"}
+SHORT_DEPTH = {"middle third of defense's half": "mid", "final third": "final", "penalty box": "box"}
 ZONE_OPTS = [("wide", "Wide (either wing)"), ("left wing", "Left wing"), ("right wing", "Right wing"),
              ("half", "Half-spaces (either)"), ("left half-space", "Left half-space"),
              ("right half-space", "Right half-space"), ("center", "Center"), ("penalty box", "Penalty box"),
-             ("final", "Final third (incl. box)"), ("middle third", "Middle third of their half")]
+             ("final", "Final third (incl. box)"), ("middle third of defense's half", "Middle third of the defense's half")]
 ZONE_LANES = {"wide": {"left wing", "right wing"}, "half": {"left half-space", "right half-space"}}
 
 
@@ -663,18 +687,38 @@ def zone_ok(lane, depth, zone):
         return lane in ZONE_LANES[zone]
     if zone == "final":
         return depth in ("final third", "penalty box")
-    if zone in ("penalty box", "middle third"):
+    if zone in ("penalty box", "middle third of defense's half"):
         return depth == zone
     return lane == zone
 
 
 def main_zone(rows):
-    """Lane and depth where most of these movements' combined space opens."""
-    lanes = {l: rows["sp_" + k].sum() for k, l in loader.LANES} if "sp_center" in rows else {}
-    depths = {d: rows["sp_" + k].sum() for k, d in loader.DEPTHS} if "sp_center" in rows else {}
-    if not lanes or max(lanes.values()) <= 0:
+    """Lane and depth of the center of these movements' combined opened space (each movement's center weighted by
+    its space in the opponent's half)."""
+    if "space_x" not in rows:
         return "", ""
-    return max(lanes, key=lanes.get), max(depths, key=depths.get)
+    w = rows.created_opp_half.fillna(0).to_numpy() * np.isfinite(rows.space_x.to_numpy())
+    if w.sum() <= 0:
+        return "", ""
+    x = float(np.nansum(rows.space_x.to_numpy() * w) / w.sum())
+    y = float(np.nansum(rows.space_y.to_numpy() * w) / w.sum())
+    lane, depth = loader.zone_of(x, y)
+    return str(lane[0]), str(depth[0])
+
+
+def where_at_peak(c, created):
+    lane, depth = peak_zone(created, c.value_grid, c.grid.points)
+    return f", centered in the **{lane}, {depth}**" if lane and depth else ""
+
+
+def peak_zone(created, value_grid, points):
+    """Lane and depth of the center of the space opened in the opponent's half at one frame (the play's peak)."""
+    m = np.clip(created, 0, None) * value_grid * (points[:, 0] > core.HALF_X)
+    if m.sum() <= 0:
+        return "", ""
+    x, y = (m[:, None] * points).sum(0) / m.sum()
+    lane, depth = loader.zone_of(x, y)
+    return str(lane[0]), str(depth[0])
 
 
 LIST_TABLE_STYLE = dict(
@@ -701,12 +745,56 @@ LAYERS = [("links", "Lines from movers to the defenders they pull"), ("pc", "Who
           ("expected", "Every defender's expected spot")]
 DEFAULT_LAYERS = ["attackers", "defenders", "ball", "path", "links", "pc", "created", "bens", "drag", "cover"]
 
+ABOUT_MD = """
+**What this is for.** Not where open space *is* on the pitch, but where space is **drawn**: how one player's
+movement pulls a defender away from where he would have been, and what that opens up for a teammate.
+
+**Space created.** Pitch control (Fernández & Bornn) with the pulled defenders where they actually are, minus the
+same with them where they would have been. Each spot is weighted by how valuable it is (a surface fitted to
+SkillCorner's xThreat) and by whether a teammate can reach it. Unit: xThreat-weighted square meters. Only bigger and
+smaller matters (0.2 is a lot, 0.01 a little); it is not a probability. Lists show the part in the opponent's half.
+
+**Where a defender would have been.** A model of each defender's usual spot relative to his team, given the ball's
+position and phase of play, learned from the other matches. Being pulled is not a mistake: he may be doing his job.
+
+**Pulled.** A defender moving away from that spot, further over time, while nobody covers it, in response to a
+movement that stands out from his team's own shift. Keepers never count, and there is no space behind the keeper.
+
+**Movers.** Players whose movement stands out from their team's shift (black ring). A team play groups one team's
+movers in the same moment.
+
+**Usable space and the star.** Opened space a teammate can use: strong lines where a teammate can get there first,
+faint where nobody can. The star is the best spot, inside the opened space, for the teammate who gains most; a
+smaller star marks the best runner into another separate pocket of opened space. Never suggested: a mover for space
+his own pull opened, the player on the ball, anyone in an offside position, center-backs and keepers.
+
+**Contested.** From the passer's view: a defender can get to the spot before a pass played there now would (the ball
+travels from where it is at 15 m/s). Shown dotted and gray with a hollow star. *Gets there first* is a separate
+number: the runner's chance of beating every defender to the spot.
+
+**Where.** The center of the opened space in the opponent's half. Lanes from the attacking team's view: wings
+(beyond the edge of the box), half-spaces (between the box edge and the penalty arc), center. Depths: the middle third
+of the defense's half, the final third, the penalty box. Lists and the zone report use the end of each movement (when
+space is scored); a play's summary gives the center at its peak.
+
+**Timeline.** Every play is shown for at least 5 seconds; frames outside the movement's own window are context only.
+*Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments.
+
+**Limitations.** Possession comes from SkillCorner's tags; when a defender is closest to the ball a note appears and
+suggestions may be off. Offside is judged from positions at that frame. Team-play totals add each mover's space, so
+two movers pulling the same defender count it twice. Tracking has no ball height.
+"""
+
+
 app.layout = html.Div(className="shell", children=[
     html.Header(className="topbar", children=[
         html.H1("Space Creation Explorer"),
         dcc.Dropdown(match_opts, match_opts[0]["value"] if match_opts else None, id="match", clearable=False,
                      className="match-select"),
     ]),
+    html.Details(className="about", children=[
+        html.Summary("About this dashboard: what it measures and how to read it"),
+        dcc.Markdown(ABOUT_MD, className="about-body")]),
     html.Div(className="body", children=[
         html.Aside(className="rail", children=[
             dcc.Tabs(id="mode", value="team", className="mode-tabs", children=[
@@ -753,8 +841,9 @@ app.layout = html.Div(className="shell", children=[
                                          {"if": {"column_id": "where"}, "width": "37%"}],
                                      style_as_list_view=True, style_data_conditional=[], **LIST_TABLE_STYLE)]),
             html.Div(id="plays-status", className="plays-status"),
-            html.Div("Where: the lane and depth where most of the space opens (L/R = the attack's left/right; "
-                     "mid, final = third of the opponent's half; box = penalty box)", className="check-key"),
+            html.Div("Where: the lane and depth of the center of the opened space, at the end of the movement "
+                     "(L/R = the attack's left/right; mid = middle third of the defense's half, final = final third, "
+                     "box = penalty box). A play's summary gives the center at its peak.", className="check-key"),
             ]),
             html.Div(className="jump", children=[
                 html.Label("Go to a moment", htmlFor="clock"),
@@ -905,6 +994,11 @@ def show_list(mode):
     return ({"display": "none"}, {}) if mode == "team" else ({}, {"display": "none"})
 
 
+def fresh(play):
+    """A copy with a new stamp, so reopening the same play still sends it back to frame 0."""
+    return dict(play, opened=time.time())
+
+
 @app.callback(Output("playdata", "data"), Output("load-status", "children"), Output("selected", "data"),
               Input("plays", "active_cell"), Input("teamplays", "active_cell"), Input("go", "n_clicks"),
               State("plays", "derived_viewport_data"), State("teamplays", "derived_viewport_data"),
@@ -914,7 +1008,7 @@ def load_play(cell, tcell, _go, view, tview, mid, clock):
         if not tcell or not tview or tcell["row"] >= len(tview):
             return no_update, no_update, no_update
         m, k = tview[tcell["row"]]["id"].split(":")
-        return precompute_teamplay(int(m), int(k)), "", None
+        return fresh(precompute_teamplay(int(m), int(k))), "", None
     if dash_ctx.triggered_id == "go":
         try:
             trk = CTX.get(mid).trk
@@ -924,10 +1018,10 @@ def load_play(cell, tcell, _go, view, tview, mid, clock):
             i0 = int(np.clip(np.searchsorted(trk.frames, f), 0, len(trk.frames) - 1))
         except Exception:
             return no_update, "Type a clock like P1 12:34", no_update
-        return precompute_free(int(mid), i0), "", None
+        return fresh(precompute_free(int(mid), i0)), "", None
     if not cell or not view or cell["row"] >= len(view):
         return no_update, no_update, no_update
-    return precompute_play(int(view[cell["row"]]["id"])), "", None
+    return fresh(precompute_play(int(view[cell["row"]]["id"]))), "", None
 
 
 @app.callback(Output("reach", "data"), Input("selected", "data"), State("playdata", "data"), prevent_initial_call=True)

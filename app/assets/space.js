@@ -128,6 +128,15 @@ function benTable(bens, f, data) {
              `${Math.round(b.ctrl * 100)}% |\n`
            : "| | – | | | | |\n";
   }
+  for (const b of (f && f.pockets) || []) {
+    t += `| ${num[b.pid] || ""} | <span style="color:${col};font-weight:600">${b.name}</span> ` +
+         `<span class="pocket">other pocket</span>${b.contested ? ' <span class="contested">contested</span>' : ""} | ` +
+         `${Math.round(b.pocket * 100)}% of the space | ${b.t.toFixed(1)} s | ${Math.round(b.first * 100)}% | |\n`;
+  }
+  if (f && f.poss_ok === false) {
+    t += "\n<p class='possnote'>Possession may be mis-tagged at this frame: a defender is closest to the ball. " +
+         "Suggestions follow SkillCorner's possession tag.</p>\n";
+  }
   return t;
 }
 
@@ -156,7 +165,7 @@ const LEGEND = [
    "<b>Mover to the defender he pulls</b>"],
   ["bens", () => swSvg(`<line x1="2" y1="12" x2="17" y2="6" stroke="${C.ben}" stroke-width="2" stroke-dasharray="4 2"/>` +
                        `<path d="M21 2 l1.5 3.6 3.5 .3 -2.7 2.4 .9 3.7 -3.2-2 -3.2 2 .9-3.7 -2.7-2.4 3.5-.3z" fill="${C.ben}"/>`),
-   "<b>Where a teammate should go</b>: arrow to his best spot in the opened space; dotted with a hollow star when it's contested (a defender likely gets there first: under 30%)"],
+   "<b>Where a teammate should go</b>: arrow to his best spot in the opened space; dotted with a hollow star when it's contested (a defender can get there before a pass played now would). A smaller star marks the best runner into another pocket of opened space"],
   ["cover", () => swSvg(`<circle cx="13" cy="8" r="6.5" fill="none" stroke="${C.ben}" stroke-width="1.6" stroke-dasharray="2 2"/>`),
    "<b>Vacated spot</b>: green = still free, purple = overloaded, gray = covered again"],
   ["expected", T => swSvg(`<circle cx="13" cy="8" r="4" fill="none" stroke="${T.dfn}" stroke-width="1.2"/>`),
@@ -284,6 +293,20 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
                        hovertext: `${b.name}: best spot, ${Math.round(b.share * 100)}% of the usable space` +
                                   (b.contested ? `, contested (gets there first ${Math.round(b.first * 100)}%)` : ""),
                        marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 20 : 14, color: col,
+                                line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
+        });
+      }
+      if (L.has("bens") && f.pockets) {
+        // another separate pocket of opened space: its best runner, thinner arrow and smaller star
+        f.pockets.forEach(b => {
+          const col = b.contested ? CONTESTED : C.ben;
+          traces.push({type: "scatter", mode: "lines", x: [b.x0, b.x1], y: [b.y0, b.y1], hoverinfo: "skip",
+                       line: {color: col, width: 2, dash: b.contested ? "dot" : "dash"}, opacity: 0.9});
+          anns.push(arrowAnn(b.x0, b.y0, b.x1, b.y1, col, 2));
+          traces.push({type: "scatter", mode: "markers", x: [b.x1], y: [b.y1], hoverinfo: "text",
+                       hovertext: `${b.name}: best spot in another pocket of opened space (${Math.round(b.pocket * 100)}% of it)` +
+                                  (b.contested ? `, contested` : ""),
+                       marker: {symbol: b.contested ? "star-open" : "star", size: 15, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
         });
       }

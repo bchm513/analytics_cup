@@ -218,19 +218,21 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
 | Section | What it does |
 |---|---|
 | 2 | Teams: defenders pulled per 30 min of opponent possession, share of pulls covered by a teammate, space conceded |
-| 3 | Where space is conceded: center, half-spaces, wide (both sides folded); middle third, final third, penalty box |
+| 3 | Where space is conceded: center, half-spaces, wide (both sides folded); middle third of the defense's half, final third, penalty box |
 | 4 | Which defenders are left exposed, by player (per 30 min defending) and by position |
 | 5 | Which movement types pull defenders, how often they're covered, and which positions they expose |
 | 6 | `data/outputs/defending/summary.md`, CSVs, figures in `figures/defending/` |
 
 **`space_zones.ipynb` (where space opens)**
 
-Every movement's space in the opponent's half is split by where it opens: **5 lanes** from the attacking team's point
-of view (left wing, left half-space, center, right half-space, right wing; edges at 9.16 m and 20.16 m from the middle,
-the penalty arc and the edge of the box) and **3 depths** (the middle third of their half, the final third outside the
-box, the penalty box). The split happens in `loader.space_zones` when results load: the share of each movement's
-defense-map mass in each zone, times `created_opp_half`, so the lanes add up exactly to the movement's space. Columns
-`sp_<zone>`, `space_lane`, `space_depth` and `space_where` (where most of it opens). Nothing is rescored.
+Each movement is placed where the **center of the space it opens** in the opponent's half lies: one of **5 lanes**
+from the attacking team's point of view (left wing, left half-space, center, right half-space, right wing; edges at
+9.16 m and 20.16 m from the middle, the penalty arc and the edge of the box) and one of **3 depths** (the middle third
+of the defense's half, the final third outside the box, the penalty box). `loader.space_zones` does this when results
+load, from each movement's saved value-weighted space map (measured at the end of the movement, when space is
+scored): columns `space_x`, `space_y`, `space_lane`, `space_depth`, `space_where`, and `sp_<zone>`, which credits the
+movement's whole `created_opp_half` to its zone. Nothing is rescored. A center of mass leans toward the middle of the
+pitch when space opens on both sides, so center is the most common lane.
 
 | Section | What it does |
 |---|---|
@@ -280,21 +282,39 @@ pytest
   the space, a teammate uses it. Movers who pulled nobody are judged on all of the space; a mover who pulled a defender
   is judged only on the space the other movers' pulls opened (`team_play_beneficiaries` and `team_created_without`).
   Center-backs and keepers are never suggested.
-- **Suggestions point into the opened space.** The star's target must sit where the movement actually opened
-  space: at least `SUGGEST_CORE_FRAC` (25%) of the frame's value-weighted peak. Space that is still contested counts
-  at a floor (`SUGGEST_FREE_FLOOR`) instead of zero, so the best runner into it is still shown. When his chance of
-  getting there first is under `CONTESTED_EASE` (30%), the arrow is dotted and gray with a hollow star, and the table
-  tags him *contested*. These options apply to the dashboard only; scoring uses `find_beneficiary`'s defaults, so
-  saved results (and the next-pass validation) are unchanged until you choose to adopt them in a rescore.
+- **Suggestions point into the opened space.** The star's target must sit in the opened space: in the core
+  (`SUGGEST_CORE_FRAC`, 25% of its peak) of a pocket of opened space. Space that is still contested counts at a floor
+  (`SUGGEST_FREE_FLOOR`) instead of zero, so the best runner into it is still shown.
+- **Several pockets.** The opened space can form separate pockets (connected areas above `POCKET_FRAC` of the peak,
+  each holding at least `POCKET_MIN_SHARE` of the space, up to `MAX_POCKETS`). The main star goes to the best spot
+  overall; each other pocket gets its own, smaller star for its best runner (a different player), and a row tagged
+  *other pocket* in the table.
+- **Never suggested:** the player on the ball (the attacker closest to it, within `CARRIER_R_M`), anyone in an offside
+  position at that frame (in the opponent's half, ahead of the ball and of the second-last defender by more than
+  `OFFSIDE_TOL_M`), a mover for space his own pull opened, center-backs and keepers.
+- **Contested,** from the passer's view: a pass played into the spot now (from the ball, `BALL_LAUNCH_S` + distance at
+  `BALL_SPEED`) would arrive after a defender can get there, by more than `CONTEST_MARGIN_S`. The arrow is dotted and
+  gray with a hollow star, and the table tags the player *contested*. *Gets there first* is separate: the runner's
+  chance of beating every defender to the spot.
+- **Possession check.** When a defender is closest to the ball (within `CARRIER_R_M`), a note under the table says
+  the possession tag may be off at that frame; SkillCorner's tag still decides which team is attacking.
+- These options apply to the dashboard only (`SUGGEST` in `app/dashboard.py`); scoring uses `find_beneficiary`'s
+  defaults, so saved results and the next-pass validation are unchanged until you adopt them in a rescore.
 - **Click a player:** attackers show where they can get before the quickest defender; defenders show how far they are
   from where they would have been. Click again to clear.
 - **Teammate names and shares** appear only when you hover over or click a player, to keep the pitch clean. Any
   teammate with at least 5% of the usable space shows his share and time to his best spot in the hover box.
 - The table under the pitch shows who should go where at the current frame, with shirt numbers first.
-- **Where.** Both lists have a *Where* column: the lane and depth where most of the space opens (L/R from the
-  attack's point of view; mid, final, box). The *Space opened in* dropdown keeps only plays whose space opens mostly in
-  that zone (wide, either wing, half-spaces, center, box, final third, middle third).
-- **Opening a play** starts at the beginning of its window (before the movement), and the list opens filtered to
+- **Where.** Both lists have a *Where* column: the lane and depth of the center of the opened space at the end of
+  the movement (a team play: its movers' centers, weighted by their space). L/R from the attack's point of view; mid,
+  final, box. A play's summary gives the center at its peak. The *Space opened in* dropdown filters on the same label
+  (wide, either wing, half-spaces, center, box, final third, middle third of the defense's half).
+- **About this dashboard** (top of the page) defines every term: purpose, space created, pulled, movers, usable space,
+  contested, zones, timeline and limitations.
+- **Timeline.** Every play is shown for at least `MIN_VIEW_S` (5 s); short plays get context added equally before and
+  after (`pad_window`), which is never scored.
+- **Opening a play** starts at frame 0, the beginning of its window (before the movement); clicking the row that is
+  already open does nothing, so use *Frame 0* to restart it. The list opens filtered to
   movements matched to a SkillCorner run; clear the Verify box to see everything.
 - **Verify against known examples.** The dropdown under the filters lists only movements with an outside check:
   matched to a SkillCorner run, not a SkillCorner run (biggest space first), SkillCorner "dangerous", SkillCorner pushed/broke the line, next pass reached (or
@@ -409,3 +429,14 @@ matches.
   disagreement behind the defensive line.
 
 Keep these out of git (`.gitignore`): `data/opendata/`, `data/cache/`, `data/outputs/`, `figures/review*/`.
+
+## Known limitations
+
+- **Possession tags.** Which team is attacking comes from SkillCorner's possession tags. Now and then a play starts
+  late or a team is tagged in possession when it isn't; the dashboard flags frames where a defender is closest to the
+  ball, but the suggestions still follow the tag.
+- **Offside** is judged from positions at the frame shown, not at the moment a pass would be played.
+- **Team-play totals** add each mover's space, so two movers pulling the same defender count it twice.
+- **Ball height** isn't in the tracking data: lofted passes are treated like passes along the ground.
+- **Where** uses the center of the opened space, which leans toward the middle of the pitch when space opens on both
+  sides.
