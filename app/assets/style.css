@@ -109,7 +109,7 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .mode-tab--on { color: var(--ink) !important; border-bottom: 3px solid var(--teal) !important; }
 .plays-status { font-size: 13px; color: var(--muted); min-height: 18px; }
 
-/* Spinner centred on the pitch, without covering it when idle */
+/* Spinner centered on the pitch, without covering it when idle */
 .pitch-wrap { position: relative; }
 .pitch-spinner { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none;
                  width: 1px; height: 1px; }
@@ -132,7 +132,12 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .contour-slider { padding: 0 4px; margin-bottom: 4px; }
 
 /* Legend under the pitch */
-.legend { margin: 6px 2px 2px; }
+.legend { margin: 14px 2px 2px; }
 .legend p { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: 12.5px; line-height: 1.3; }
 .legend .lg { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .legend svg { flex: none; }
+
+/* Moment table: narrow shirt-number column */
+.moment table th:first-child, .moment table td:first-child { width: 2.5em; text-align: right; padding-right: 10px; }
+
+.moment .contested { font-size: 11px; color: #7c8a83; border: 1px solid #b9c2bd; border-radius: 8px; padding: 0 6px; margin-left: 4px; font-weight: 500; }

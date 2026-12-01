@@ -12,15 +12,19 @@ analytics-cup-football/
 ├── notebooks/
 │   ├── space_creation.ipynb   definitions and pipeline: everything the dashboard needs (run first)
 │   ├── space_analysis.ipynb   analysis on top of the defined spaces (reads saved results)
-│   └── run_comparison.ipynb   SkillCorner's runs vs our space-creator movements
+│   ├── run_comparison.ipynb   SkillCorner's runs vs our space-creator movements
+│   ├── defending.ipynb        the defender's side: who gets pulled, who covers, where space is conceded
+│   └── space_zones.ipynb      where space opens (5 lanes × 3 depths): teams, defenses and players by zone
 ├── src/spacecreation/
 │   ├── core.py                analysis code, generated from space_creation.ipynb (don't edit by hand)
-│   └── loader.py              loads the notebook's cached outputs into core
+│   ├── loader.py              loads the notebook's cached outputs into core
+│   └── api.py                 small public API: load, movements, top_space_creators, score_movement
 ├── app/
 │   ├── dashboard.py           the interactive dashboard (Dash + Plotly)
 │   └── assets/                drawing and playback in the browser (space.js) and styling (style.css)
 ├── scripts/
 │   ├── get_data.py            downloads the competition data (SkillCorner open data, optional pose)
+│   ├── run_all.py             runs everything in order (--quick: the two pose matches in ~15 min)
 │   ├── extract_core.py        regenerates src/spacecreation/core.py from the notebook
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
@@ -31,6 +35,9 @@ analytics-cup-football/
 ├── docs/
 │   ├── DEVELOPER_GUIDE.md     this file
 │   └── img/                   the two README figures
+├── examples/quickstart.py     using the API: top creators, rescoring a movement
+├── tests/                     unit tests (pytest) and a smoke test on saved results
+├── pyproject.toml             installable package (pip install -e .)
 ├── README.md                  the submission write-up
 ├── requirements.txt
 └── LICENSE.md
@@ -91,6 +98,20 @@ The versions there are pinned (numpy below 2) so they work together.
 
 ## Running it
 
+**Everything in one command** (from the project folder):
+
+```
+python scripts\run_all.py --quick     # two pose matches, separate folders (data/quick), ~15 min, opens the dashboard
+python scripts\run_all.py             # all matches: scoring, validation, comparison, defending, zones (several hours)
+python scripts\run_all.py --skip-analysis   # all matches, scoring only, then the dashboard
+```
+
+Quick mode (`SPACECREATION_QUICK=1`, set by `--quick`) keeps its own cache, results and figures under `data/quick`
+and `figures/quick`, so it never touches a full run; view it with `python app\dashboard.py --quick`. Executed
+copies of the notebooks go to `data\executed` (or `data\quick\executed`); the notebooks in the repo stay clean.
+
+**Or step by step:**
+
 From the Anaconda Prompt, in the project folder (keep the quotes; the path has spaces):
 
 ```
@@ -121,6 +142,18 @@ jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeou
 jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\run_comparison.ipynb
 ```
 
+**3c. Defending** (seconds; reads saved results)
+
+```
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\defending.ipynb
+```
+
+**3d. Zones** (seconds; reads saved results)
+
+```
+jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\space_zones.ipynb
+```
+
 **4. Dashboard**
 
 ```
@@ -134,7 +167,7 @@ the nbconvert commands to keep going past a failing cell.
 
 ---
 
-## The two notebooks
+## The notebooks
 
 **`space_creation.ipynb` (definitions)**
 
@@ -180,21 +213,62 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
 | 4 | Space created against a noise floor: random windows (and players standing still) scored by the same model |
 | 6–7 | Top untagged examples to check in the dashboard, and the full write-up in `data/outputs/run_comparison/report.md` (tables as CSVs, figures in `figures/run_comparison/`) |
 
+**`defending.ipynb` (the defender's side)**
+
+| Section | What it does |
+|---|---|
+| 2 | Teams: defenders pulled per 30 min of opponent possession, share of pulls covered by a teammate, space conceded |
+| 3 | Where space is conceded: center, half-spaces, wide (both sides folded); middle third, final third, penalty box |
+| 4 | Which defenders are left exposed, by player (per 30 min defending) and by position |
+| 5 | Which movement types pull defenders, how often they're covered, and which positions they expose |
+| 6 | `data/outputs/defending/summary.md`, CSVs, figures in `figures/defending/` |
+
+**`space_zones.ipynb` (where space opens)**
+
+Every movement's space in the opponent's half is split by where it opens: **5 lanes** from the attacking team's point
+of view (left wing, left half-space, center, right half-space, right wing; edges at 9.16 m and 20.16 m from the middle,
+the penalty arc and the edge of the box) and **3 depths** (the middle third of their half, the final third outside the
+box, the penalty box). The split happens in `loader.space_zones` when results load: the share of each movement's
+defense-map mass in each zone, times `created_opp_half`, so the lanes add up exactly to the movement's space. Columns
+`sp_<zone>`, `space_lane`, `space_depth` and `space_where` (where most of it opens). Nothing is rescored.
+
+| Section | What it does |
+|---|---|
+| 2 | Teams: space created per 30 min with the ball by lane and depth, and an index against the league (1.0 = average) |
+| 3 | Defenses: the same for space conceded per 30 min without the ball |
+| 4 | Players: top 10 for wide, half-spaces, center, penalty box, final third or box (per 30 min; at least 90 min with the ball, 20 in quick mode) |
+| 5 | Which movement types open space in which lane, and how much of it reaches the box |
+| 6 | `data/outputs/zones/summary.md`, CSVs, heatmaps in `figures/zones/` |
+
+**Using the code as a package**
+
+```
+pip install -e .            # or .[app,notebooks,dev] for everything
+python examples\quickstart.py
+pytest
+```
+
+`spacecreation.api` loads saved results (`load`), lists scored movements (`movements`), ranks players
+(`top_space_creators`) and runs the full model on any window of play (`score_movement`).
+
 ---
 
 ## The dashboard
 
+- **Team colors.** In each match the home team is red and the away team blue, and each keeps its color everywhere
+  (list, legend, players, paths, pitch-control lines, pulled-defender circles), whether it is attacking or defending.
+  The lists show clubs by a three-letter code (`CLUB_CODES` in `app/dashboard.py`).
 - **Two tabs.** *Team plays* groups every movement by one team in the same moment of play (until the first pass);
   *Individual movements* lists runs and carries one by one. Pick a match (the two pose games are listed first), filter,
   and click any row.
-- **Playback** runs in the browser: play, pause, step, scrub, speed, and jump to start / peak / prime / pass.
+- **Playback** runs in the browser: play, pause, step, scrub, speed, and jump to frame 0 / start / peak / prime / pass.
 - **Usable space.** The main space layer shows space the movement opened *that a teammate can get to first*: strong
   teal lines, with the green star marking the best spot for the teammate who gains most. Faint teal lines show space
   that opened but nobody can reach in time (often decoy space). It comes from the same
   calculation that picks the green star (`find_beneficiary` returns the per-spot surface as `usable`).
 - **Contours, not heat maps.** Every space layer is drawn as contour lines: usable space for teammates, prime
-  space, designed space, a clicked attacker's "where I get first" area, and who controls the pitch (red lines where
-  the attack controls it, blue where the defence does). A pulled defender is shown by a circle where he would have been without the movement (his
+  space, designed space, a clicked attacker's "where I get first" area, and who controls the pitch (red lines where the home team controls it, blue where the away team
+  does). A pulled defender is shown by a circle where he would have been without the movement (his
   expected spot), joined to where he is by a faint line. A legend under the pitch explains whatever is switched on. *Contour line strength* in the Layers panel thins or
   strengthens all of them; *Shade the space inside the contours* (on by default) tints the space so it stands out from
   the pitch, deeper where the lines are dense. Pitch control stays as lines only.
@@ -202,16 +276,30 @@ cached in `data/outputs/validation_pass_<PIPELINE_VERSION>.pkl`; set `VAL_REBUIL
   show all), where pulled defenders would have been (circles at their expected spots), lines from movers to the defenders they pull,
   prime space, designed space, vacated-spot cover, every defender's expected spot. Separate toggles for attacking
   players, defending players, ball and movement paths.
+- **Who gets the star in team plays.** A mover is never suggested for space his own pull opened: one player opens
+  the space, a teammate uses it. Movers who pulled nobody are judged on all of the space; a mover who pulled a defender
+  is judged only on the space the other movers' pulls opened (`team_play_beneficiaries` and `team_created_without`).
+  Center-backs and keepers are never suggested.
+- **Suggestions point into the opened space.** The star's target must sit where the movement actually opened
+  space: at least `SUGGEST_CORE_FRAC` (25%) of the frame's value-weighted peak. Space that is still contested counts
+  at a floor (`SUGGEST_FREE_FLOOR`) instead of zero, so the best runner into it is still shown. When his chance of
+  getting there first is under `CONTESTED_EASE` (30%), the arrow is dotted and gray with a hollow star, and the table
+  tags him *contested*. These options apply to the dashboard only; scoring uses `find_beneficiary`'s defaults, so
+  saved results (and the next-pass validation) are unchanged until you choose to adopt them in a rescore.
 - **Click a player:** attackers show where they can get before the quickest defender; defenders show how far they are
   from where they would have been. Click again to clear.
-- The table under the pitch shows who should go where at the current frame.
+- **Teammate names and shares** appear only when you hover over or click a player, to keep the pitch clean. Any
+  teammate with at least 5% of the usable space shows his share and time to his best spot in the hover box.
+- The table under the pitch shows who should go where at the current frame, with shirt numbers first.
+- **Where.** Both lists have a *Where* column: the lane and depth where most of the space opens (L/R from the
+  attack's point of view; mid, final, box). The *Space opened in* dropdown keeps only plays whose space opens mostly in
+  that zone (wide, either wing, half-spaces, center, box, final third, middle third).
 - **Opening a play** starts at the beginning of its window (before the movement), and the list opens filtered to
   movements matched to a SkillCorner run; clear the Verify box to see everything.
 - **Verify against known examples.** The dropdown under the filters lists only movements with an outside check:
   matched to a SkillCorner run, not a SkillCorner run (biggest space first), SkillCorner "dangerous", SkillCorner pushed/broke the line, next pass reached (or
   missed) the predicted runner, predicted runner was a SkillCorner passing option, in the blind review, or the blind
-  review disagreed with the model. While verifying, the other filters are ignored. The *Check* column tags each row
-  (SK, ★ dangerous, L line, ✓/✗ next pass, R reviewed), *This play* lists the checks, and two *Verify* layers draw
+  review disagreed with the model. While verifying, the other filters are ignored. *This play* lists the checks, and two *Verify* layers draw
   SkillCorner's own run (dotted arrow) and its passing options (amber diamonds). The next-pass and review checks need
   the analysis notebook's Section 9 to have run (`validation_runs.pkl`); restart the dashboard afterwards.
 
@@ -307,7 +395,7 @@ matches.
 | `ModuleNotFoundError` (dash, plotly) | `pip install dash plotly` in the environment you run with (nothing else) |
 | Dashboard list is empty | Pick a match that was scored; untick "Pulled a defender"; read the count line under the list |
 | `WARNING: core.py says PIPELINE_VERSION = ...` | `core.py` is older than your results: `python scripts\extract_core.py`, then restart the notebook kernel or dashboard. Rerun anything that ran in the meantime (caches are named by version, so stale settings reuse the wrong cache) |
-| Dashboard shows old behaviour | `python scripts\extract_core.py`, restart, hard-refresh the browser (Ctrl+F5) |
+| Dashboard shows old behavior | `python scripts\extract_core.py`, restart, hard-refresh the browser (Ctrl+F5) |
 | A notebook can't find the data | Run it from `notebooks/` (nbconvert does this automatically) |
 | Tracking files ~130 bytes | Git LFS pointers: `git lfs pull` in `data/opendata` |
 

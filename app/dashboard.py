@@ -12,6 +12,7 @@ whole play in one request.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -30,8 +31,11 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--root", default=str(ROOT))
 parser.add_argument("--port", type=int, default=8050)
 parser.add_argument("--debug", action="store_true")
+parser.add_argument("--quick", action="store_true", help="show the quick-mode results (the two pose matches)")
 args, _ = parser.parse_known_args()
 
+if args.quick:
+    os.environ["SPACECREATION_QUICK"] = "1"
 core = loader.init(args.root)
 CTX = loader.ContextCache(size=3)
 PLAYS: dict = {}
@@ -200,6 +204,66 @@ def name(pid):
     return str(core.mins["name"].get(pid, pid))
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Team colors: in each match the home team is red and the away team blue, everywhere (players, control lines,
+# tables, legend), whether attacking or defending. Clubs are shown by a three-letter code in the lists.
+# ---------------------------------------------------------------------------------------------------------------------
+CLUB_CODES = [  # (name keyword, code); "western sydney" before "sydney"
+    ("western sydney", "WSW"), ("western united", "WUN"), ("adelaide", "ADL"), ("auckland", "AUC"),
+    ("brisbane", "BRI"), ("central coast", "CCM"), ("macarthur", "MAC"), ("melbourne city", "MCY"),
+    ("melbourne victory", "MVC"), ("newcastle", "NEW"), ("perth", "PER"), ("sydney", "SYD"),
+    ("wellington", "WEL"),
+]
+FALLBACK = ("#c8394e", "#2b6a94")
+
+
+def _rgb(h):
+    h = h.lstrip("#")
+    return np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)], float)
+
+
+def text_on(h):
+    """Black or white numbers, whichever reads better on this color."""
+    r, g, b = _rgb(h) / 255
+    return "#1f2a24" if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 else "#ffffff"
+
+
+def club_code(team_id):
+    name = str(core.team_names.get(int(team_id), ""))
+    for key, code in CLUB_CODES:
+        if key in name.lower():
+            return code
+    return name[:3].upper()
+
+
+@lru_cache(maxsize=None)
+def match_colours(mid):
+    """{team_id: color} for one match: the home team red, the away team blue, whether attacking or defending."""
+    m = core.metas[int(mid)]
+    return {int(m.home_id): FALLBACK[0], int(m.away_id): FALLBACK[1]}
+
+
+def play_colours(mid, team):
+    cols = match_colours(mid)
+    att = cols.get(int(team), FALLBACK[0])
+    dteam = next((t for t in cols if t != int(team)), None)
+    dfn = cols.get(dteam, FALLBACK[1])
+    return dict(att=att, dfn=dfn, att_text=text_on(att), dfn_text=text_on(dfn),
+                att_name=core.team_names.get(int(team), "Attack"), dfn_name=core.team_names.get(dteam, "Defense"))
+
+
+def team_styles(mid=None, column="team"):
+    """Table styles for one match: each team's name and code in its color (red home, blue away)."""
+    if mid is None:
+        return []
+    out = []
+    for t, c in match_colours(mid).items():
+        for n in {core.team_names.get(t, ""), club_code(t)}:
+            out.append({"if": {"filter_query": f'{{{column}}} = "{n}"', "column_id": column}, "color": c,
+                        "fontWeight": 600})
+    return out
+
+
 def match_label(mid):
     m = core.metas[mid]
     return f"{m.team_names[m.home_id]} v {m.team_names[m.away_id]}"
@@ -295,16 +359,18 @@ def precompute_play(idx):
                          for ex, now, pid in zip(sc["drag_exp"], sc["drag_now"], drag_ids) if not np.isnan(ex[0])]
             gain = np.clip(sc["created"], 0, None) * c.value_grid
             if gain.sum() >= core.LIVE_MIN_FRAC * play["gpeak"]:
-                ben = core.find_beneficiary(c, run, i, sc["created"])
+                ben = core.find_beneficiary(c, run, i, sc["created"], **SUGGEST)
                 if ben is not None and ben.get("usable") is not None:
                     usable[i] = ben["usable"]
                 if ben is not None:
-                    rk = ben["ranking"].head(5)
+                    rk = ben["ranking"]
+                    rk = rk[(np.arange(len(rk)) < 5) | (rk.share.to_numpy() >= 0.05)]
                     f["bens"] = [dict(pid=int(r.player_id), name=str(r.name), x0=round(float(sc["P"][int(r.col), 0]), 2),
                                       y0=round(float(sc["P"][int(r.col), 1]), 2), x1=round(float(r.tx), 2),
                                       y1=round(float(r.ty), 2), share=round(float(r.share), 3),
                                       t=round(float(r.time_s), 1), first=round(float(r.ease), 2),
-                                      ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1))
+                                      ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
+                                      contested=bool(r.contested))
                                  for r in rk.itertuples()]
             if i >= peak and vac.get("spot") is not None:
                 f["cover"] = [round(float(vac["spot"][0]), 2), round(float(vac["spot"][1]), 2), core.COVER_R, vac["cover"]]
@@ -385,6 +451,10 @@ def team_plays_for_match(mid):
     return core.build_team_plays(R, Pm)
 
 
+# Suggestions point into the opened space; contested space is still suggested, flagged as contested
+SUGGEST = dict(core_frac=core.SUGGEST_CORE_FRAC, free_floor=core.SUGGEST_FREE_FLOOR)
+
+
 def precompute_teamplay(mid, k):
     tp = team_plays_for_match(mid).loc[k]
     c = CTX.get(mid)
@@ -444,16 +514,18 @@ def precompute_teamplay(mid, k):
             f["created"] = enc(gains[i], gmax)
             f["drag"] = [r2([ex[0], ex[1], now[0], now[1]]) + [d, m] for d, ex, now, m in sc["drag"]]
             if gains[i].sum() >= core.LIVE_MIN_FRAC * gpeak and gpeak > 0:
-                ben = core.team_play_beneficiaries(c, tpd, i, sc["created"], sc["movers"])
+                ben = core.team_play_beneficiaries(c, tpd, i, sc["created"], sc["movers"], scene=sc, **SUGGEST)
                 if ben is not None and ben.get("usable") is not None:
                     usable[i] = ben["usable"]
                 if ben is not None:
-                    rk = ben["ranking"].head(5)
+                    rk = ben["ranking"]
+                    rk = rk[(np.arange(len(rk)) < 5) | (rk.share.to_numpy() >= 0.05)]
                     f["bens"] = [dict(pid=int(r.player_id), name=str(r.name), x0=round(float(sc["P"][int(r.col), 0]), 2),
                                       y0=round(float(sc["P"][int(r.col), 1]), 2), x1=round(float(r.tx), 2),
                                       y1=round(float(r.ty), 2), share=round(float(r.share), 3),
                                       t=round(float(r.time_s), 1), first=round(float(r.ease), 2),
-                                      ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1))
+                                      ctrl=round(float(r.control_at_spot), 2), dmin=round(float(r.nearest_def_m), 1),
+                                      contested=bool(r.contested))
                                  for r in rk.itertuples()]
         if pass_row is not None and i_pass is not None and i >= i_pass:
             f["pass"] = [round(float(pass_row.target_x), 2), round(float(pass_row.target_y), 2)]
@@ -489,7 +561,7 @@ def precompute_teamplay(mid, k):
                 f"{name(int(pass_row.target_id))}, {'completed' if pass_row.completed else 'not completed'}"
                 if pass_row is not None else "No pass: the play ends without one"),
                "",
-               "Movers are not suggested as runners into the space; nor are centre-backs or keepers."]
+               "A mover is never suggested for space his own pull opened; center-backs and keepers are never suggested."]
     sk_n = int(VERIFY.loc[[m for m in abnormal if m in VERIFY.index], "sk"].sum()) if abnormal else 0
     hits = [m for m in abnormal if verify_mask("hit").get(m, False)]
     summary += ["", "**Checks against known examples**",
@@ -553,6 +625,58 @@ def reach_for(key, pid):
 # ---------------------------------------------------------------------------------------------------------------------
 # Layout
 # ---------------------------------------------------------------------------------------------------------------------
+def _with_colours(fn):
+    def wrapped(*a, **k):
+        d = fn(*a, **k)
+        d["colors"] = play_colours(d["key"]["match"], d["key"]["team"])
+        return d
+    return wrapped
+
+
+precompute_play = _with_colours(precompute_play)
+precompute_teamplay = _with_colours(precompute_teamplay)
+precompute_free = _with_colours(precompute_free)
+
+
+# Space zones for the list and its filter (see loader.space_zones)
+SHORT_LANE = {"left wing": "L wing", "left half-space": "L half", "center": "Center", "right half-space": "R half",
+              "right wing": "R wing"}
+SHORT_DEPTH = {"middle third": "mid", "final third": "final", "penalty box": "box"}
+ZONE_OPTS = [("wide", "Wide (either wing)"), ("left wing", "Left wing"), ("right wing", "Right wing"),
+             ("half", "Half-spaces (either)"), ("left half-space", "Left half-space"),
+             ("right half-space", "Right half-space"), ("center", "Center"), ("penalty box", "Penalty box"),
+             ("final", "Final third (incl. box)"), ("middle third", "Middle third of their half")]
+ZONE_LANES = {"wide": {"left wing", "right wing"}, "half": {"left half-space", "right half-space"}}
+
+
+def where_short(lane, depth):
+    return f"{SHORT_LANE.get(lane, '')} · {SHORT_DEPTH.get(depth, '')}" if lane else ""
+
+
+def zone_ok(lane, depth, zone):
+    """Does a movement (or team play) whose space mostly opens at lane/depth fall in the chosen zone?"""
+    if not zone:
+        return True
+    if not lane:
+        return False
+    if zone in ZONE_LANES:
+        return lane in ZONE_LANES[zone]
+    if zone == "final":
+        return depth in ("final third", "penalty box")
+    if zone in ("penalty box", "middle third"):
+        return depth == zone
+    return lane == zone
+
+
+def main_zone(rows):
+    """Lane and depth where most of these movements' combined space opens."""
+    lanes = {l: rows["sp_" + k].sum() for k, l in loader.LANES} if "sp_center" in rows else {}
+    depths = {d: rows["sp_" + k].sum() for k, d in loader.DEPTHS} if "sp_center" in rows else {}
+    if not lanes or max(lanes.values()) <= 0:
+        return "", ""
+    return max(lanes, key=lanes.get), max(depths, key=depths.get)
+
+
 LIST_TABLE_STYLE = dict(
     style_table={"width": "100%", "overflowX": "hidden"},
     style_cell={"overflow": "hidden", "textOverflow": "ellipsis", "whiteSpace": "nowrap", "maxWidth": 0,
@@ -597,20 +721,22 @@ app.layout = html.Div(className="shell", children=[
                            "value": k, "disabled": bool(needs and not HAS_VALIDATION)} for k, lab, needs in VERIFY_OPTS],
                          "sk", id="verify", clearable=True, placeholder="Verify against known examples…",
                          className="verify-select"),
+            dcc.Dropdown([{"label": lab, "value": k} for k, lab in ZONE_OPTS], None, id="zone", clearable=True,
+                         placeholder="Space opened in: any zone", className="verify-select"),
             dcc.Loading(type="circle", color="#1f7a6a", className="list-loading", children=[
             html.Div(id="ind-wrap", children=[
                 dash_table.DataTable(id="plays", page_size=14, sort_action="native",
                                      sort_by=[{"column_id": "clock", "direction": "asc"}],
                                      columns=[{"name": "Team", "id": "team"}, {"name": "Player", "id": "player"},
                                               {"name": "", "id": "kind"}, {"name": "Clock", "id": "clock"},
-                                              {"name": "Space", "id": "space"}, {"name": "Check", "id": "check"}],
+                                              {"name": "Space", "id": "space"}, {"name": "Where", "id": "where"}],
                                      style_cell_conditional=[
-                                         {"if": {"column_id": "team"}, "width": "17%"},
-                                         {"if": {"column_id": "player"}, "width": "23%"},
-                                         {"if": {"column_id": "kind"}, "width": "11%"},
-                                         {"if": {"column_id": "clock"}, "width": "19%"},
+                                         {"if": {"column_id": "team"}, "width": "10%"},
+                                         {"if": {"column_id": "player"}, "width": "22%"},
+                                         {"if": {"column_id": "kind"}, "width": "8%"},
+                                         {"if": {"column_id": "clock"}, "width": "20%"},
                                          {"if": {"column_id": "space"}, "width": "13%", "textAlign": "right"},
-                                         {"if": {"column_id": "check"}, "width": "17%"}],
+                                         {"if": {"column_id": "where"}, "width": "27%"}],
                                      tooltip_duration=None,
                                      style_as_list_view=True, style_data_conditional=[], **LIST_TABLE_STYLE)]),
             html.Div(id="team-wrap", children=[
@@ -618,17 +744,17 @@ app.layout = html.Div(className="shell", children=[
                                      sort_by=[{"column_id": "clock", "direction": "asc"}],
                                      columns=[{"name": "Team", "id": "team"}, {"name": "Moves", "id": "moves"},
                                               {"name": "Clock", "id": "clock"}, {"name": "Space", "id": "space"},
-                                              {"name": "Check", "id": "check"}],
+                                              {"name": "Where", "id": "where"}],
                                      style_cell_conditional=[
-                                         {"if": {"column_id": "team"}, "width": "33%"},
-                                         {"if": {"column_id": "moves"}, "width": "14%", "textAlign": "right"},
+                                         {"if": {"column_id": "team"}, "width": "13%"},
+                                         {"if": {"column_id": "moves"}, "width": "15%", "textAlign": "right"},
                                          {"if": {"column_id": "clock"}, "width": "20%"},
-                                         {"if": {"column_id": "space"}, "width": "16%", "textAlign": "right"},
-                                         {"if": {"column_id": "check"}, "width": "17%"}],
+                                         {"if": {"column_id": "space"}, "width": "15%", "textAlign": "right"},
+                                         {"if": {"column_id": "where"}, "width": "37%"}],
                                      style_as_list_view=True, style_data_conditional=[], **LIST_TABLE_STYLE)]),
             html.Div(id="plays-status", className="plays-status"),
-            html.Div("Check: SK = SkillCorner run (★ dangerous), L = pushed/broke the line, ✓/✗ = next pass did/didn't "
-                     "reach the predicted runner, R = in the blind review", className="check-key"),
+            html.Div("Where: the lane and depth where most of the space opens (L/R = the attack's left/right; "
+                     "mid, final = third of the opponent's half; box = penalty box)", className="check-key"),
             ]),
             html.Div(className="jump", children=[
                 html.Label("Go to a moment", htmlFor="clock"),
@@ -648,20 +774,20 @@ app.layout = html.Div(className="shell", children=[
                 html.Div(className="pitch-spinner", children=dcc.Loading(
                     html.Div(id="load-status", className="load-status"), type="circle", color="#1f7a6a")),
             ]),
-            dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
             html.Div(className="transport", children=[
                 html.Button("⏮", id="back", title="Back one frame"),
                 html.Button("Play", id="play", className="primary"),
                 html.Button("⏭", id="fwd", title="Forward one frame"),
                 dcc.Dropdown([{"label": "0.5×", "value": 200}, {"label": "1×", "value": 100},
                               {"label": "2×", "value": 50}], 100, id="speed", clearable=False, className="speed"),
-                html.Div(className="jumps", children=[html.Button("Start", id="j-start"), html.Button("Peak", id="j-peak"),
+                html.Div(className="jumps", children=[html.Button("Frame 0", id="j-zero"), html.Button("Start", id="j-start"), html.Button("Peak", id="j-peak"),
                                                       html.Button("Prime", id="j-prime"), html.Button("Pass", id="j-pass")]),
             ]),
             dcc.Slider(id="frame", min=0, max=1, step=1, value=0, marks=None, updatemode="drag", className="timeline"),
+            dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
             html.Div(className="moment-wrap", children=[
                 html.H2("Where teammates should go at this moment"),
-                dcc.Markdown(id="moment", className="moment"),
+                dcc.Markdown(id="moment", className="moment", dangerously_allow_html=True),
             ]),
         ]),
         html.Aside(className="side", children=[
@@ -685,7 +811,7 @@ app.layout = html.Div(className="shell", children=[
             html.P("Click a player on the pitch to follow him. Click him again to let go.", className="hint"),
         ]),
     ]),
-    dcc.Store(id="playdata"), dcc.Store(id="selected"), dcc.Store(id="reach"),
+    dcc.Store(id="playdata"), dcc.Store(id="selected"), dcc.Store(id="reach"), dcc.Store(id="teamstyles", data=team_styles(match_opts[0]["value"] if match_opts else None)),
     dcc.Interval(id="tick", interval=100, disabled=True),
 ])
 
@@ -694,8 +820,10 @@ app.layout = html.Div(className="shell", children=[
 # Server callbacks (only when something new must be computed)
 # ---------------------------------------------------------------------------------------------------------------------
 @lru_cache(maxsize=64)
-def plays_for(mid, kinds, filters, verify=None):
+def plays_for(mid, kinds, filters, verify=None, zone=None):
     R = core.RUNS[(core.RUNS.match_id == mid) & core.RUNS.kind.isin(kinds)]
+    if zone and "space_lane" in R:
+        R = R[[zone_ok(l, d, zone) for l, d in zip(R.space_lane, R.space_depth)]]
     if verify:                                    # verifying: only the known examples, other filters ignored
         R = R[verify_mask(verify).reindex(R.index, fill_value=False)]
         filters = ()
@@ -710,15 +838,15 @@ def plays_for(mid, kinds, filters, verify=None):
     R = R.sort_values("created_opp_half", ascending=False).head(300)
     if verify != "not_sk":                        # chronological, except when hunting the biggest untagged examples
         R = R.sort_values(["period", "frame_start"])
-    return [dict(id=int(k), team=core.team_names.get(int(r.team_id), ""), player=name(r.player_id),
+    return [dict(id=int(k), team=club_code(r.team_id), player=name(r.player_id),
                  kind="carry" if r.kind == "carry" else "run",
                  clock=clock_of(mid, r.frame_start, r.period), space=round(float(r.created_opp_half), 3),
-                 check=check_tags(k))
+                 where=where_short(getattr(r, "space_lane", ""), getattr(r, "space_depth", "")))
             for k, r in zip(R.index, R.itertuples())]
 
 
 @lru_cache(maxsize=64)
-def teamplays_for(mid, kinds, filters, verify=None):
+def teamplays_for(mid, kinds, filters, verify=None, zone=None):
     T = team_plays_for_match(mid)
     if not len(T):
         return []
@@ -740,24 +868,25 @@ def teamplays_for(mid, kinds, filters, verify=None):
             continue
         if "bu" in filters and not m.phase.isin(core.BUILDUP_PHASES).any():
             continue
-        tags = sorted({tag for i in m.index for tag in check_tags(i).split()},
-                      key=lambda x: ["SK", "SK★", "L", "✓", "✗", "R"].index(x) if x in ["SK", "SK★", "L", "✓", "✗", "R"] else 9)
-        keep.append(dict(id=f"{mid}:{k}", team=core.team_names.get(int(t.team_id), ""), moves=int(t.n_moves),
+        lane, depth = main_zone(m)
+        if not zone_ok(lane, depth, zone):
+            continue
+        keep.append(dict(id=f"{mid}:{k}", team=club_code(t.team_id), moves=int(t.n_moves),
                          clock=clock_of(mid, t.frame_start, t.period), space=round(float(t.space), 3),
-                         check=" ".join(tags)))
+                         where=where_short(lane, depth)))
     return keep
 
 
 @app.callback(Output("plays", "data"), Output("teamplays", "data"), Output("plays-status", "children"),
               Input("match", "value"), Input("kinds", "value"), Input("filters", "value"), Input("mode", "value"),
-              Input("verify", "value"))
-def update_plays(mid, kinds, filters, mode, verify):
+              Input("verify", "value"), Input("zone", "value"))
+def update_plays(mid, kinds, filters, mode, verify, zone):
     if mid is None:
         return [], [], ""
     k, f = tuple(sorted(kinds or [])), tuple(sorted(filters or []))
     try:
-        ind = plays_for(int(mid), k, f, verify)
-        team = teamplays_for(int(mid), k, f, verify)
+        ind = plays_for(int(mid), k, f, verify, zone)
+        team = teamplays_for(int(mid), k, f, verify, zone)
     except Exception as exc:                       # never fail silently
         return [], [], f"Couldn't build the list: {exc!r}"
     n = len(team) if mode == "team" else len(ind)
@@ -766,6 +895,8 @@ def update_plays(mid, kinds, filters, mode, verify):
     if verify:
         lab = dict((a, b) for a, b, _ in VERIFY_OPTS).get(verify, verify)
         msg += f" · verifying: {lab} (other filters ignored)"
+    if zone:
+        msg += f" · space mostly in: {dict(ZONE_OPTS).get(zone, zone).lower()}"
     return ind, team, msg
 
 
@@ -819,17 +950,25 @@ app.clientside_callback(ClientsideFunction("space", "render"),
                         Input("items", "value"), Input("vlayers", "value"), Input("selected", "data"),
                         Input("reach", "data"), Input("contour-alpha", "value"), Input("contour-fill", "value"))
 app.clientside_callback(ClientsideFunction("space", "legend"), Output("legend", "children"),
-                        Input("layers", "value"), Input("items", "value"), Input("selected", "data"))
+                        Input("layers", "value"), Input("items", "value"), Input("selected", "data"),
+                        Input("playdata", "data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("plays", "style_data_conditional"),
-                        Input("plays", "active_cell"), State("plays", "derived_viewport_data"))
+                        Input("plays", "active_cell"), Input("teamstyles", "data"), State("plays", "derived_viewport_data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("teamplays", "style_data_conditional"),
-                        Input("teamplays", "active_cell"), State("teamplays", "derived_viewport_data"))
+                        Input("teamplays", "active_cell"), Input("teamstyles", "data"),
+                        State("teamplays", "derived_viewport_data"))
+@app.callback(Output("teamstyles", "data"), Input("match", "value"))
+def _team_styles(mid):
+    return team_styles(mid)
+
+
 app.clientside_callback(ClientsideFunction("space", "timeline"),
                         Output("frame", "max"), Output("frame", "marks"), Output("summary", "children"),
                         Output("play-title", "children"), Input("playdata", "data"))
 app.clientside_callback(ClientsideFunction("space", "move"), Output("frame", "value"),
                         Input("playdata", "data"), Input("tick", "n_intervals"), Input("back", "n_clicks"),
-                        Input("fwd", "n_clicks"), Input("j-start", "n_clicks"), Input("j-peak", "n_clicks"),
+                        Input("fwd", "n_clicks"), Input("j-zero", "n_clicks"), Input("j-start", "n_clicks"),
+                        Input("j-peak", "n_clicks"),
                         Input("j-prime", "n_clicks"), Input("j-pass", "n_clicks"), State("frame", "value"),
                         State("frame", "max"))
 app.clientside_callback(ClientsideFunction("space", "playpause"),

@@ -1,11 +1,24 @@
 /* Space Creation Explorer — everything that happens per frame runs here, in the browser.
    The server sends a whole play at once (dcc.Store "playdata"); these functions turn one frame of it into a figure. */
 
+const CONTESTED = "#7c8a83";   // suggestion into contested space
 const C = {
   turf: "#eef3ec", line: "#b3c2b4", ink: "#1f2a24",
   att: "#c8394e", def: "#2b6a94", created: "42,157,143", ben: "#1f7a6a",
   prime: "233,162,59", designed: "120,100,176", reach: "106,76,147"
 };
+
+function rgbOf(hex) {
+  const h = (hex || "#888888").replace("#", "");
+  return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)).join(",");
+}
+
+// the two clubs' colors in this play (attack = team on the ball); falls back to red/blue
+function teamCols(data) {
+  const c = (data && data.colors) || {};
+  return {att: c.att || C.att, dfn: c.dfn || C.def, attText: c.att_text || "#ffffff", dfnText: c.dfn_text || "#ffffff",
+          attName: c.att_name || "Attack", dfnName: c.dfn_name || "Defense"};
+}
 
 function zgrid(arr, g, floor) {
   const z = [];
@@ -46,9 +59,10 @@ function contour(arr, g, rgb, lv, alpha, fill, width) {
   return t;
 }
 
-// who controls the pitch: blue lines where the defence controls it, red where the attack does
-function controlContours(arr, g, alpha, fill) {
-  const z = zgrid(arr, g, -1), blue = "43,106,148", red = "200,57,78";
+// who controls the pitch: blue lines where the defense controls it, red where the attack does
+function controlContours(arr, g, alpha, fill, attHex, dfnHex) {
+  // lines in each team's color on its side of the 50% boundary
+  const z = zgrid(arr, g, -1), blue = rgbOf(dfnHex || C.def), red = rgbOf(attHex || C.att);
   const base = {type: "contour", x: g.xs, y: g.ys, z: z, zmin: 0, zmax: 1, autocontour: false, showscale: false,
                 hoverinfo: "skip"};
   const bands = Object.assign({}, base, {
@@ -100,14 +114,19 @@ function baseLayout(shapes, anns) {
 
 const TABLE_ROWS = 5;
 
-function benTable(bens) {
-  // Always the same size, so the page never jumps: empty rows read NA.
-  let t = "| Teammate | Share | To reach | Gets there first | Control there |\n|---|---|---|---|---|\n";
+function benTable(bens, f, data) {
+  // Always the same size, so the page never jumps: empty rows show a dash.
+  const num = {};
+  for (const p of (f && f.players) || []) num[p[0]] = p[4];
+  const col = teamCols(data).att;
+  let t = "| # | Teammate | Share | To reach | Gets there first | Control there |\n|---|---|---|---|---|---|\n";
   for (let n = 0; n < TABLE_ROWS; n++) {
     const b = bens && bens[n];
-    t += b ? `| ${b.name} | ${Math.round(b.share * 100)}% | ${b.t.toFixed(1)} s | ${Math.round(b.first * 100)}% | ` +
+    t += b ? `| ${num[b.pid] || ""} | <span style="color:${col};font-weight:600">${b.name}</span>` +
+             `${b.contested ? ' <span class="contested">contested</span>' : ""} | ` +
+             `${Math.round(b.share * 100)}% | ${b.t.toFixed(1)} s | ${Math.round(b.first * 100)}% | ` +
              `${Math.round(b.ctrl * 100)}% |\n`
-           : "| NA | NA | NA | NA | NA |\n";
+           : "| | – | | | | |\n";
   }
   return t;
 }
@@ -127,46 +146,49 @@ const LEGEND = [
    "each line is a level and the shading deepens where they are dense; the star marks the best spot for the teammate who gains most. Fainter lines: space opened that nobody can reach in time"],
   ["prime", () => swContour(C.prime), "<b>Prime space</b>: space that was both designed and actually open"],
   ["designed", () => swContour(C.designed), "<b>Designed space</b>: what the attack's shape opens, ignoring defenders"],
-  ["pc", () => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(200,57,78,0.8)" stroke-width="1.4"/>` +
-                     `<path d="M13 8 Q18 14 24 4" fill="none" stroke="rgba(43,106,148,0.8)" stroke-width="1.4"/>`),
-   "<b>Who controls the pitch</b>: red lines where the attack controls it, blue where the defence does"],
-  ["drag", () => swSvg(`<line x1="8" y1="8" x2="25" y2="8" stroke="rgba(43,106,148,0.35)" stroke-width="1.5"/>` +
-                       `<circle cx="7" cy="8" r="5" fill="none" stroke="${C.def}" stroke-width="2"/>`),
+  ["pc", T => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(${rgbOf(T.att)},0.8)" stroke-width="1.4"/>` +
+                    `<path d="M13 8 Q18 14 24 4" fill="none" stroke="rgba(${rgbOf(T.dfn)},0.8)" stroke-width="1.4"/>`),
+   "<b>Who controls the pitch</b>: red lines where the home team controls it, blue where the away team does"],
+  ["drag", T => swSvg(`<line x1="8" y1="8" x2="25" y2="8" stroke="rgba(${rgbOf(T.dfn)},0.35)" stroke-width="1.5"/>` +
+                      `<circle cx="7" cy="8" r="5" fill="none" stroke="${T.dfn}" stroke-width="2"/>`),
    "<b>Where a pulled defender would have been</b> without the movement, with a faint line to where he is"],
-  ["links", () => swSvg(`<line x1="2" y1="12" x2="24" y2="4" stroke="rgba(200,57,78,0.6)" stroke-width="1.5" stroke-dasharray="2 2"/>`),
+  ["links", T => swSvg(`<line x1="2" y1="12" x2="24" y2="4" stroke="rgba(${rgbOf(T.att)},0.6)" stroke-width="1.5" stroke-dasharray="2 2"/>`),
    "<b>Mover to the defender he pulls</b>"],
   ["bens", () => swSvg(`<line x1="2" y1="12" x2="17" y2="6" stroke="${C.ben}" stroke-width="2" stroke-dasharray="4 2"/>` +
                        `<path d="M21 2 l1.5 3.6 3.5 .3 -2.7 2.4 .9 3.7 -3.2-2 -3.2 2 .9-3.7 -2.7-2.4 3.5-.3z" fill="${C.ben}"/>`),
-   "<b>Where a teammate should go</b>: arrow to his best spot in the space"],
+   "<b>Where a teammate should go</b>: arrow to his best spot in the opened space; dotted with a hollow star when it's contested (a defender likely gets there first: under 30%)"],
   ["cover", () => swSvg(`<circle cx="13" cy="8" r="6.5" fill="none" stroke="${C.ben}" stroke-width="1.6" stroke-dasharray="2 2"/>`),
-   "<b>Vacated spot</b>: green = still free, purple = overloaded, grey = covered again"],
-  ["expected", () => swSvg(`<circle cx="13" cy="8" r="4" fill="none" stroke="${C.def}" stroke-width="1.2"/>`),
+   "<b>Vacated spot</b>: green = still free, purple = overloaded, gray = covered again"],
+  ["expected", T => swSvg(`<circle cx="13" cy="8" r="4" fill="none" stroke="${T.dfn}" stroke-width="1.2"/>`),
    "<b>Every defender's expected spot</b>"],
   ["reach", () => swContour(C.reach), "<b>Where the clicked attacker gets first</b>"]
 ];
 
-function legendHtml(layers, items, sel) {
+function legendHtml(layers, items, sel, data) {
   const L = new Set((layers || []).concat(items || []));
+  const T = teamCols(data);
   if (sel) L.add("reach");
   let h = "";
   if (L.has("attackers") || L.has("defenders")) {
-    h += `<span class="lg">${swSvg(`<circle cx="8" cy="8" r="5.5" fill="${C.att}"/><circle cx="19" cy="8" r="5.5" fill="${C.def}"/>`)}` +
-         `<span><b>Attack</b> / <b>defence</b>; a black ring marks the mover</span></span>`;
+    h += `<span class="lg">${swSvg(`<circle cx="8" cy="8" r="5.5" fill="${T.att}"/><circle cx="19" cy="8" r="5.5" fill="${T.dfn}"/>`)}` +
+         `<span><b style="color:${T.att}">${T.attName}</b> (on the ball) / <b style="color:${T.dfn}">${T.dfnName}</b>; ` +
+         `a black ring marks the mover</span></span>`;
   }
   for (const [key, sw, text] of LEGEND) {
-    if (L.has(key)) h += `<span class="lg">${sw()}<span>${text}</span></span>`;
+    if (L.has(key)) h += `<span class="lg">${sw(T)}<span>${text}</span></span>`;
   }
   return h;
 }
 
 window.dash_clientside = Object.assign({}, window.dash_clientside, {
   space: {
-    legend: function (layers, items, sel) { return legendHtml(layers, items, sel); },
-    highlightRow: function (active, rows) {
-      // mark the clicked row in the play list (a DataTable keeps no selection of its own)
-      if (!active || !rows || !rows[active.row]) return [];
-      return [{if: {filter_query: `{id} = "${rows[active.row].id}"`}, backgroundColor: "rgba(43,106,148,0.14)",
-               fontWeight: 600}];
+    legend: function (layers, items, sel, data) { return legendHtml(layers, items, sel, data); },
+    highlightRow: function (active, base, rows) {
+      // team colors (red home, blue away) on team names, plus a mark on the clicked row (a DataTable keeps no selection of its own)
+      base = base || [];
+      if (!active || !rows || !rows[active.row]) return base;
+      return base.concat([{if: {filter_query: `{id} = "${rows[active.row].id}"`}, backgroundColor: "rgba(31,42,36,0.07)",
+                           fontWeight: 600}]);
     },
     render: function (data, k, layers, items, vlayers, sel, reach, alpha, fill) {
       if (!data || !data.frames || !data.frames.length) {
@@ -177,7 +199,8 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const traces = [], anns = [], shapes = pitchShapes();
 
       const A = alpha == null ? 0.7 : alpha, F = (fill || []).includes("fill");
-      if (L.has("pc") && f.pc) traces.push(...controlContours(f.pc, g, A, false));   // lines only: a fill tints the whole pitch
+      const TC = teamCols(data);
+      if (L.has("pc") && f.pc) traces.push(...controlContours(f.pc, g, A, false, TC.att, TC.dfn));   // lines only: a fill tints the whole pitch
       if (L.has("designed") && f.designed) traces.push(contour(f.designed, g, C.designed, [0.1, 0.15], A, F));
       if (L.has("created")) {
         // with usable space available: strong lines = space a teammate can use, faint = opened but nobody gets there
@@ -202,7 +225,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           const n = Math.min(k, p.e_pos) - p.a_pos + 1;
           const seg = p.path.slice(0, Math.max(n, 0));
           traces.push({type: "scatter", mode: "lines", x: seg.map(q => q[0]), y: seg.map(q => q[1]), hoverinfo: "skip",
-                       line: {color: p.kind === "carry" ? "#e07a1f" : C.att, width: 2.6,
+                       line: {color: p.kind === "carry" ? "#e07a1f" : TC.att, width: 2.6,
                               dash: p.kind === "carry" ? "solid" : "dot"}});
         }
       }
@@ -210,7 +233,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         const n = Math.min(k, data.e_pos) - data.a_pos + 1;
         const p = data.runner_path.slice(0, Math.max(n, 0));
         traces.push({type: "scatter", mode: "lines", x: p.map(q => q[0]), y: p.map(q => q[1]), hoverinfo: "skip",
-                     line: {color: data.movement === "carry" ? "#e07a1f" : C.att, width: 3,
+                     line: {color: data.movement === "carry" ? "#e07a1f" : TC.att, width: 3,
                             dash: data.movement === "carry" ? "solid" : "dot"}});
       }
       // faint lines from each mover to the defenders he is pulling
@@ -221,7 +244,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           const m = at[d[5]];
           if (!m) continue;
           traces.push({type: "scatter", mode: "lines", x: [m[2], d[2]], y: [m[3], d[3]], hoverinfo: "skip",
-                       line: {color: "rgba(200,57,78,0.35)", width: 1.3, dash: "dot"}});
+                       line: {color: `rgba(${rgbOf(TC.att)},0.45)`, width: 1.3, dash: "dot"}});
         }
       }
       if (L.has("drag") && f.drag) {
@@ -230,11 +253,11 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           const by = d[5] && data.names[d[5]] ? ` (pulled by ${data.names[d[5]]})` : "";
           // faint solid line from where he would have been to where he is
           traces.push({type: "scatter", mode: "lines", x: [d[0], d[2]], y: [d[1], d[3]], hoverinfo: "skip",
-                       line: {color: "rgba(43,106,148,0.35)", width: 1.5}});
+                       line: {color: `rgba(${rgbOf(TC.dfn)},0.35)`, width: 1.5}});
           traces.push({type: "scatter", mode: "markers", x: [d[0]], y: [d[1]], hoverinfo: "text",
                        customdata: [d[4]],
                        hovertext: `${who}, ${data.roles[d[4]] || ""}: where he would have been${by}`,
-                       marker: {size: 13, color: "rgba(0,0,0,0)", line: {color: C.def, width: 2.2}}});
+                       marker: {size: 13, color: "rgba(0,0,0,0)", line: {color: TC.dfn, width: 2.2}}});
         }
       }
       if (L.has("cover") && f.cover) {
@@ -244,7 +267,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       }
       if (L.has("expected") && f.exp) {
         traces.push({type: "scatter", mode: "markers", x: f.exp.map(e => e[1]), y: f.exp.map(e => e[2]),
-                     hoverinfo: "skip", marker: {size: 8, color: "rgba(0,0,0,0)", line: {color: C.def, width: 1.2}}});
+                     hoverinfo: "skip", marker: {size: 8, color: "rgba(0,0,0,0)", line: {color: TC.dfn, width: 1.2}}});
       }
       if (L.has("bens") && f.bens) {
         f.bens.forEach((b, n) => {
@@ -252,16 +275,16 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           if (n > 0 && !L.has("bens_all")) return;
           if (n > 2 || (n > 0 && b.share < 0.15)) return;
           const w = n === 0 ? 3 : 1.8;
+          // contested: a defender is likely there first or the spot isn't free yet; same arrow, dotted, hollow star
+          const col = b.contested ? CONTESTED : C.ben;
           traces.push({type: "scatter", mode: "lines", x: [b.x0, b.x1], y: [b.y0, b.y1], hoverinfo: "skip",
-                       line: {color: C.ben, width: w, dash: "dash"}, opacity: n === 0 ? 1 : 0.75});
-          anns.push(arrowAnn(b.x0, b.y0, b.x1, b.y1, C.ben, w));
+                       line: {color: col, width: w, dash: b.contested ? "dot" : "dash"}, opacity: n === 0 ? 1 : 0.75});
+          anns.push(arrowAnn(b.x0, b.y0, b.x1, b.y1, col, w));
           traces.push({type: "scatter", mode: "markers", x: [b.x1], y: [b.y1], hoverinfo: "text",
-                       hovertext: `${b.name}: best spot, ${Math.round(b.share * 100)}% of the usable space`,
-                       marker: {symbol: "star", size: n === 0 ? 20 : 14, color: C.ben, line: {color: "white", width: 1}}});
-          anns.push({x: b.x0, y: b.y0 + 3.2, xref: "x", yref: "y", showarrow: false,
-                     text: `${b.name} ${Math.round(b.share * 100)}%`,
-                     font: {size: n === 0 ? 13 : 11, color: C.ben, family: "Barlow Semi Condensed, sans-serif"},
-                     bgcolor: "rgba(255,255,255,0.8)", borderpad: 2});
+                       hovertext: `${b.name}: best spot, ${Math.round(b.share * 100)}% of the usable space` +
+                                  (b.contested ? `, contested (gets there first ${Math.round(b.first * 100)}%)` : ""),
+                       marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 20 : 14, color: col,
+                                line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
         });
       }
       // known examples: SkillCorner's own run (start -> end) and its passing options
@@ -284,14 +307,23 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       }
 
       // players last, so they sit on top and are easy to click
+      // hover any attacker with at least 5% of the usable space to see his share
+      const shareOf = {};
+      for (const b of (f.bens || [])) if (b.share >= 0.05) shareOf[b.pid] = b;
       for (const side of ["a", "d"]) {
         if (!L.has(side === "a" ? "attackers" : "defenders")) continue;
         const ps = f.players.filter(p => p[1] === side);
         traces.push({type: "scatter", mode: "markers+text", x: ps.map(p => p[2]), y: ps.map(p => p[3]),
-                     text: ps.map(p => p[4]), textfont: {color: "white", size: 10, family: "Barlow Semi Condensed"},
+                     text: ps.map(p => p[4]),
+                     textfont: {color: side === "a" ? TC.attText : TC.dfnText, size: 10, family: "Barlow Semi Condensed"},
                      customdata: ps.map(p => p[0]), hoverinfo: "text",
-                     hovertext: ps.map(p => `${data.names[p[0]] || p[0]}, ${data.roles[p[0]] || ""}, ${p[5]} m/s`),
-                     marker: {size: 19, color: side === "a" ? C.att : C.def, line: {color: "white", width: 1.5}}});
+                     hovertext: ps.map(p => {
+                       const b = shareOf[p[0]];
+                       return `${data.names[p[0]] || p[0]}, ${data.roles[p[0]] || ""}, ${p[5]} m/s` +
+                              (b ? `<br><b>${Math.round(b.share * 100)}% of the usable space</b>` +
+                                   ` · ${b.t.toFixed(1)} s to his best spot` : "");
+                     }),
+                     marker: {size: 19, color: side === "a" ? TC.att : TC.dfn, line: {color: "white", width: 1.5}}});
       }
       if (f.movers && f.movers.length && L.has("attackers")) {
         const ms = f.players.filter(p => f.movers.includes(p[0]));
@@ -313,7 +345,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       }
 
       // who-should-go-where table (fixed size) and the selected player's card
-      const table = benTable(f.bens);
+      const table = benTable(f.bens, f, data);
       let card = "Click a player on the pitch to follow him.";
       if (me) {
         const nm = data.names[me[0]] || me[0];
@@ -341,7 +373,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       return [data.frames.length - 1, marks, data.summary, data.title];
     },
 
-    move: function (data, tick, back, fwd, js, jp, jr, jc, value, max) {
+    move: function (data, tick, back, fwd, jz, js, jp, jr, jc, value, max) {
       const trig = (window.dash_clientside.callback_context.triggered[0] || {}).prop_id || "";
       if (!data) return 0;
       value = value || 0;
@@ -349,6 +381,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       if (trig.startsWith("tick")) return value >= max ? 0 : value + 1;
       if (trig.startsWith("back")) return Math.max(0, value - 1);
       if (trig.startsWith("fwd")) return Math.min(max, value + 1);
+      if (trig.startsWith("j-zero")) return 0;                // first frame of the window
       const want = {"j-start": "start", "j-peak": "peak", "j-prime": "prime", "j-pass": "pass"}[trig.split(".")[0]];
       if (want) {
         for (const [k, lab] of Object.entries(data.marks || {})) {

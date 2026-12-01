@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pickle
 from collections import OrderedDict
+import os
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,53 @@ def _attacking_half(runs: pd.DataFrame) -> pd.DataFrame:
     return runs
 
 
+# Space zones, from the attacking team's point of view (it attacks toward +x, so its left is +y). Lane edges are the
+# edges of the penalty box (20.16 m from the middle) and of the six-yard box widened to the penalty arc (9.16 m).
+LANES = [("right_wing", "right wing"), ("right_half_space", "right half-space"), ("center", "center"),
+         ("left_half_space", "left half-space"), ("left_wing", "left wing")]
+DEPTHS = [("middle_third", "middle third"), ("final_third", "final third"), ("penalty_box", "penalty box")]
+LANE_EDGES = [-20.16, -9.16, 9.16, 20.16]
+
+
+def zone_index(points: np.ndarray, length: float = 105.0):
+    """Lane (0-4, see LANES) and depth (0-2, see DEPTHS; -1 = own half) of points in the attacking frame."""
+    x, y = points[:, 0], points[:, 1]
+    lane = np.digitize(y, LANE_EDGES)
+    half = length / 2
+    depth = np.where(x <= core.HALF_X, -1,
+                     np.where((x >= half - 16.5) & (np.abs(y) <= 20.16), 2, np.where(x >= half - length / 3, 1, 0)))
+    return lane, depth
+
+
+def space_zones(runs: pd.DataFrame) -> pd.DataFrame:
+    """Split each movement's space in the opponent's half into 5 lanes and 3 depths (columns sp_<zone>), and label
+    where most of it opens (space_lane, space_depth, space_where)."""
+    if "defence_map" not in runs or "sp_center" in runs:
+        return runs
+    lane, depth = zone_index(core.COARSE.points)
+    ok = runs.defence_map.notna()
+    dm = np.zeros((len(runs), len(core.COARSE.points)))
+    if ok.any():
+        dm[ok.to_numpy()] = np.clip(np.stack(runs.defence_map[ok].values), 0, None)
+    dm[:, depth < 0] = 0                                     # opponent's half only, like created_opp_half
+    tot = dm.sum(1)
+    total = runs.created_opp_half.fillna(0).to_numpy()
+    lane_space = np.stack([dm[:, lane == k].sum(1) for k in range(5)], 1)
+    depth_space = np.stack([dm[:, depth == k].sum(1) for k in range(3)], 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        lane_space = np.where(tot[:, None] > 0, lane_space / tot[:, None], 0) * total[:, None]
+        depth_space = np.where(tot[:, None] > 0, depth_space / tot[:, None], 0) * total[:, None]
+    for k, (key, _) in enumerate(LANES):
+        runs["sp_" + key] = lane_space[:, k]
+    for k, (key, _) in enumerate(DEPTHS):
+        runs["sp_" + key] = depth_space[:, k]
+    has = total > 0
+    runs["space_lane"] = np.where(has, np.array([l for _, l in LANES])[lane_space.argmax(1)], "")
+    runs["space_depth"] = np.where(has, np.array([d for _, d in DEPTHS])[depth_space.argmax(1)], "")
+    runs["space_where"] = np.where(has, runs.space_lane + ", " + runs.space_depth, "")
+    return runs
+
+
 def check_version(out: Path):
     """Warn when core.py is older than the saved results: the definitions notebook was rerun with new settings but
     scripts/extract_core.py wasn't, so anything reading core (dashboard, analysis notebooks) has stale settings."""
@@ -62,11 +110,16 @@ def check_version(out: Path):
 
 def init(root, match_ids=None, verbose=True):
     root = Path(root).resolve()
+    quick = os.environ.get("SPACECREATION_QUICK", "") == "1"   # quick mode: pose matches, separate folders
+    work = root / "data" / "quick" if quick else root / "data"
     core.ROOT = root
+    core.QUICK = quick
     core.DATA_DIR = root / "data" / "opendata" / "data"
-    core.CACHE_DIR = root / "data" / "cache"
-    core.OUT_DIR = root / "data" / "outputs"
-    core.FIG_DIR = root / "figures"
+    core.CACHE_DIR = work / "cache"
+    core.OUT_DIR = work / "outputs"
+    core.FIG_DIR = root / "figures" / "quick" if quick else root / "figures"
+    if quick and not match_ids:
+        match_ids = core.QUICK_MATCHES
     if not (core.DATA_DIR / "matches").is_dir():
         raise FileNotFoundError(f"No SkillCorner data at {core.DATA_DIR}")
 
@@ -95,7 +148,7 @@ def init(root, match_ids=None, verbose=True):
     check_version(out)
     runs_path = out / "runs_enriched.pkl" if (out / "runs_enriched.pkl").exists() else out / "runs_full.pkl"
     with open(runs_path, "rb") as fh:
-        core.RUNS = _attacking_half(_NotebookUnpickler(fh).load())
+        core.RUNS = space_zones(_attacking_half(_NotebookUnpickler(fh).load()))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
     if verbose:
         print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements ({runs_path.name}), "

@@ -11,3 +11,7 @@ venv/
 # Archives and local scratch
 _archive/
 *.zip
+
+# Quick mode and executed notebook copies live under data/ (ignored above)
+*.egg-info/
+.pytest_cache/

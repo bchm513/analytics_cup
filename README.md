@@ -49,8 +49,10 @@ mistake.
   jogging-pace (median [3.0] m/s against [4.6] m/s).
 - SkillCorner's runs are the high-yield movements: [12–16]% create space. Ordinary off-ball movement creates space
   [8–9]% of the time, about [4]× noise. Because there is so much of it, it produces [69]% of all space created.
-- Untagged movements that create the most space are players stretching away from the ball and coming towards it:
+- Untagged movements that create the most space are players stretching away from the ball and coming toward it:
   width and support that pull a defender without being a threat to receive. [Name one clear example.]
+- Where it opens: [share]% of space opens through the center, [share]% in the half-spaces and [share]% wide. [Team]
+  draws space wide at [k]× the league rate; [team] concedes the most in the box. [Players by zone.]
 - Being pulled is not the same as defending badly: the defender is often doing his job by following a threat.
 
 ## The dashboard
@@ -60,7 +62,8 @@ mistake.
 Pick a match and a play (team plays or individual movements) and play it back. Contours show usable space (shaded,
 deeper where the lines are dense), circles show where pulled defenders would have been with a faint line to where they
 are, and the green star marks the best-placed teammate. A Verify filter lists plays with an outside check, such as
-SkillCorner run labels, the next pass and the blind review.
+SkillCorner run labels, the next pass and the blind review, and a zone filter keeps plays whose space opens wide, in
+the half-spaces, through the center or in the box. Each team keeps one color throughout: red for the home team, blue for the away team.
 
 ## Open-source potential
 
@@ -81,23 +84,25 @@ pip install -r requirements.txt
 python scripts/get_data.py --pose  # SkillCorner data (needs git with Git LFS)
 ```
 
-Then, in order:
+Then either a quick look (the two pose matches, about 15 minutes, opens the dashboard):
 
 ```
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks/space_creation.ipynb
-python scripts/extract_core.py
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks/space_analysis.ipynb
-jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks/run_comparison.ipynb
-python app/dashboard.py            # open http://127.0.0.1:8050
+python scripts/run_all.py --quick
 ```
 
-The first run of the definitions notebook scores all 20 matches ([about 1–2 hours]); results are cached, so later
-runs take minutes. `docs/DEVELOPER_GUIDE.md` covers every section, setting and option.
+or the full project (all 20 matches; the first run takes several hours, then everything is cached):
 
-## Data and licence
+```
+python scripts/run_all.py
+```
+
+The code is also an installable package with a small API (`pip install -e .`, see `examples/quickstart.py`).
+`docs/DEVELOPER_GUIDE.md` covers every section, setting and option.
+
+## Data and license
 
 Only the SkillCorner dataset provided for the Analytics Cup is used (tracking, Dynamic Events, phases of play, body
-pose); it is downloaded by the script and not included here. Code under the MIT licence (`LICENSE.md`).
+pose); it is downloaded by the script and not included here. Code under the MIT license (`LICENSE.md`).
 
 References: Fernández & Bornn (2018), *Wide Open Spaces*; Mendes-Neves et al. (2025), *A Neighbor-based Approach to
 Pitch Ownership Models in Soccer*.

@@ -68,6 +68,8 @@ VACATED_ONLY = True
 
 VACATED_R = 8.0
 
+QUICK_MATCHES = [1925299, 1996435]
+
 FPS = 10
 
 BUILDUP_PHASES = ("build_up", "create")
@@ -88,7 +90,7 @@ MIN_SEP = 4.0
 
 OCCUPIED_R = 5.0
 
-PIPELINE_VERSION = "v7"
+PIPELINE_VERSION = "v8"
 
 ABNORMAL_MIN_M = 3.0
 
@@ -166,7 +168,7 @@ class MatchMeta:
     away_id: int
     team_names: dict
     players: pd.DataFrame          # player_id, name, team_id, role, position_group, minutes_tip, ...
-    direction: dict                # (team_id, period) -> +1 attacks towards +x, -1 towards -x
+    direction: dict                # (team_id, period) -> +1 attacks toward +x, -1 toward -x
     periods: list
 
 ROLE_GROUP = {"GK": "GK", "LCB": "CB", "RCB": "CB", "CB": "CB", "LB": "FB", "RB": "FB", "LWB": "FB", "RWB": "FB",
@@ -522,7 +524,7 @@ def block_centre_others(pos, group, outfield):
     return out
 
 def accumulate_expected(ep: ExpectedPositions, trk: Tracking, meta: MatchMeta):
-    """Fit samples are each player's OFFSET from the centre of his outfield teammates (not his absolute position), so
+    """Fit samples are each player's OFFSET from the center of his outfield teammates (not his absolute position), so
     an expected spot moves with the team's block and keeps each role's place within it."""
     role = dict(zip(meta.players.player_id, meta.players.role))
     idx = np.flatnonzero((trk.poss_team != -1) & ~np.isnan(trk.ball[:, 0]))[::TRAIN_STRIDE]
@@ -532,15 +534,15 @@ def accumulate_expected(ep: ExpectedPositions, trk: Tracking, meta: MatchMeta):
         pg = phase_group(trk.phase[i])
         for group, state in ((st["att"], "in"), (st["dfn"], "out")):
             outfield = np.array([role.get(trk.player_ids[j]) != "GK" for j in group])
-            centres = block_centre_others(st["pos"], group, outfield)
+            centers = block_centre_others(st["pos"], group, outfield)
             for k, j in enumerate(group):
-                if np.isnan(centres[k, 0]) or np.isnan(st["pos"][j, 0]):
+                if np.isnan(centers[k, 0]) or np.isnan(st["pos"][j, 0]):
                     continue
                 r, t = role.get(trk.player_ids[j], "OTHER"), trk.team_ids[j]
                 for key in ((t, r, state, pg), (t, r, state, "any"), ("ALL", r, state, pg), ("ALL", r, state, "any")):
                     keys.append(key)
                     balls.append(st["ball"])
-                    poss.append(st["pos"][j] - centres[k])
+                    poss.append(st["pos"][j] - centers[k])
     ep.add(trk.match_id, keys, np.array(balls), np.array(poss))
 
 from scipy.ndimage import binary_closing
@@ -666,7 +668,7 @@ class MatchContext:
 
     def expected(self, cols, state, ball, phase, pos):
         """Expected spot of each player in cols, given everyone's actual positions `pos` (attacking frame) at that
-        moment: the centre of his outfield teammates plus his role's usual offset from it (given ball and phase),
+        moment: the center of his outfield teammates plus his role's usual offset from it (given ball and phase),
         then pushed at least MIN_SEP away from any teammate so no two players are expected in the same place."""
         cols = list(cols)
         out = np.full((len(cols), 2), np.nan)
@@ -728,7 +730,7 @@ def score_run(ctx: MatchContext, run) -> dict:
     runner_pos = int(np.flatnonzero(st["att"] == j)[0])
     share = (nearest == runner_pos).mean(0)
     # Movement relative to each team's own shift. When a whole team pushes up and the other drops, everyone moves
-    # but nobody moves *differently*: those movements are not dragging. Shift = change in the centre of the team's
+    # but nobody moves *differently*: those movements are not dragging. Shift = change in the center of the team's
     # outfield players (excluding the player himself).
     P0 = trk.pos[a] * s
 
@@ -1099,7 +1101,7 @@ def zone_name(x, y):
     return f"{lane}{side}, {third}"
 
 def classify_space_maps(maps: np.ndarray, coarse: Grid, prefix: str, ks=range(4, 11)):
-    """PCA + k-means on normalised created-space maps; clusters named by their centroid zone."""
+    """PCA + k-means on normalized created-space maps; clusters named by their centroid zone."""
     mass = maps.sum(1, keepdims=True)
     ok = mass[:, 0] > 1e-6
     X = maps[ok] / mass[ok]
@@ -1149,20 +1151,20 @@ def classify_ball_type(runs: pd.DataFrame, events: pd.DataFrame, window: int = 2
     return pd.DataFrame(out, index=runs.index, columns=["ball_type", "ball_to_runner"])
 
 def run_type_classifier(runs: pd.DataFrame):
-    """k-NN on path + start location + role, trained on SkillCorner-labelled runs, applied to the rest."""
+    """k-NN on path + start location + role, trained on SkillCorner-labeled runs, applied to the rest."""
     feats = np.c_[np.stack(runs.path.values).reshape(len(runs), -1), runs[["x_start", "y_start"]].values,
                   pd.get_dummies(runs.role_group).values.astype(float)]
     lab = runs.sk_event_subtype
     train = lab.notna().values
     if train.sum() < 30:
-        print(f"Only {train.sum()} SkillCorner-labelled runs: k-NN skipped, unmatched runs left unlabelled")
+        print(f"Only {train.sum()} SkillCorner-labeled runs: k-NN skipped, unmatched runs left unlabelled")
         return lab.fillna("unlabelled"), np.where(train, "skillcorner", "none"), pd.Series(np.nan, index=runs.index), np.nan
     model = make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=7, weights="distance"))
     acc = cross_val_score(model, feats[train], lab[train].astype(str), cv=5).mean() if train.sum() > 50 else np.nan
     model.fit(feats[train], lab[train].astype(str))
     pred = pd.Series(model.predict(feats), index=runs.index)
     conf = pd.Series(model.predict_proba(feats).max(1), index=runs.index)
-    print(f"Run-type k-NN trained on {train.sum()} SkillCorner-labelled runs; 5-fold accuracy: "
+    print(f"Run-type k-NN trained on {train.sum()} SkillCorner-labeled runs; 5-fold accuracy: "
           + (f"{acc:.1%}" if pd.notna(acc) else "n/a (too few labels)"))
     final = lab.where(lab.notna(), pred)
     source = np.where(train, "skillcorner", "knn")
@@ -1216,7 +1218,13 @@ W_FREE = 2.0
 
 W_REACH = 1.0
 
-def find_beneficiary(ctx, run, i, created, exclude_pids=()) -> dict | None:
+SUGGEST_CORE_FRAC = 0.25
+
+SUGGEST_FREE_FLOOR = 0.15
+
+CONTESTED_EASE = 0.3
+
+def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0) -> dict | None:
     """Teammates who can use the opened space. Each spot counts by
     (space created there) × value × how free it is now (attacking control above 0.5, no defender within 3 m)
     × his chance of getting there first × (reduced if another teammate is already there).
@@ -1237,7 +1245,10 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=()) -> dict | None:
     d_def = np.linalg.norm(pts[None] - P[st["dfn"]][:, None], axis=-1).min(0)
     openness = np.clip((d_def - DEF_CLEAR_M) / (OPEN_SCALE_M - DEF_CLEAR_M), 0, 1)   # 0 within 3 m, 1 from 6 m
     free = control_free * openness
-    gain = (np.clip(created, 0, None) ** W_SPACE) * (ctx.value_grid ** W_VALUE) * (free ** W_FREE)
+    opened = np.clip(created, 0, None) * ctx.value_grid
+    in_core = opened >= core_frac * opened.max() if (core_frac and opened.max() > 0) else np.ones(len(pts), bool)
+    free_used = free_floor + (1 - free_floor) * free          # free_floor > 0: contested space still counts a little
+    gain = (np.clip(created, 0, None) ** W_SPACE) * (ctx.value_grid ** W_VALUE) * (free_used ** W_FREE) * in_core
     if gain.sum() <= 0:
         return None                                                   # space opened, but none of it is usable now
     t_att = arrival_times(P[att], V[att], pts)
@@ -1259,13 +1270,15 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=()) -> dict | None:
                             "dist_m": np.linalg.norm(pts[best_c] - P[att], axis=1),
                             "control_at_spot": pc[best_c], "nearest_def_m": d_def[best_c]}
                            ).sort_values("benefit", ascending=False)
+    ranking["free_at_spot"] = free[ranking.col.map(dict(zip(att, best_c))).to_numpy()]
+    ranking["contested"] = ranking.ease < CONTESTED_EASE
     ranking["name"] = ranking.player_id.map(mins["name"])
     top = ranking.iloc[0]
     return dict(col=int(top.col), player_id=int(top.player_id), name=top["name"], target=np.array([top.tx, top.ty]),
                 benefit=float(top.benefit), share=float(top.share), time_s=float(top.time_s), ease=float(top.ease),
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i),
-                usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)])
+                usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)], contested=bool(top.contested))
 
 def draw_pitch(ax, L=105, W=68, color="#999"):
     ax.plot([-L / 2, L / 2, L / 2, -L / 2, -L / 2], [-W / 2, -W / 2, W / 2, W / 2, -W / 2], color=color, lw=1)
@@ -1602,7 +1615,7 @@ def animate_run(run, ctx=None, fname=None):
         if cut is not None and k_i == cut and lab is None:
             seq += [(k_i, "BALL PLAYED — the play continues; space is no longer computed")] * FPS
     scenes, bens = {}, {}
-    for i in idxs:                                   # precompute so the colour scale is fixed across the GIF
+    for i in idxs:                                   # precompute so the color scale is fixed across the GIF
         i = int(i)
         scenes[i] = run_scene(ctx, run, i, with_created=True)
     gains = {i: np.clip(sc["created"], 0, None) * ctx.value_grid for i, sc in scenes.items()}
@@ -1752,10 +1765,56 @@ def team_scene(ctx, tp, i, with_created=True):
                                 * keeper_mask(ctx, st))
     return scene
 
-def team_play_beneficiaries(ctx, tp, i, created, movers):
-    """Who should run into the space at frame i of a team play: never a mover, a centre-back or a keeper."""
+def team_created_without(ctx, tp, i, scene, pid):
+    """The space a team play opens at frame i from every pull except the ones made by mover `pid`."""
+    trk, g = ctx.trk, ctx.grid
+    st = frame_state(trk, i, int(tp["team_id"]))
+    P, V, ball = st["pos"], st["vel"], st["ball"]
+    others = np.array([k for k in st["att"] if int(trk.player_ids[k]) not in scene["movers"]])
+    keep = [(d, ex) for d, ex, _, m in scene["drag"] if m != pid]
+    if not keep or not len(others):
+        return np.zeros(len(g.points))
+    ids = trk.player_ids[st["dfn"]]
+    Dr, Dv = P[st["dfn"]].copy(), V[st["dfn"]].copy()
+    for d, ex in keep:
+        q = np.flatnonzero(ids == d)
+        if len(q):
+            Dr[q[0]], Dv[q[0]] = ex, 0
+    return (scene["pc"] - pitch_control(P[others], V[others], Dr, Dv, ball, g.points)) * keeper_mask(ctx, st)
+
+def team_play_beneficiaries(ctx, tp, i, created, movers, scene=None, **kw):
+    """Who should run into the space at frame i of a team play. A mover is never suggested for space his own pulls
+    opened: one player opens the space, a teammate uses it. Movers who pulled nobody are judged on all of the space;
+    a mover who pulled a defender is judged only on the space the other movers' pulls opened. Center-backs and
+    keepers are never suggested. Without `scene`, every mover is left out (the original rule)."""
     pseudo = SimpleNamespace(team_id=int(tp["team_id"]), player_id=-1, match_id=int(tp["match_id"]))
-    return find_beneficiary(ctx, pseudo, i, created, exclude_pids=movers)
+    if scene is None:
+        return find_beneficiary(ctx, pseudo, i, created, exclude_pids=movers, **kw)
+    trk = ctx.trk
+    pullers = sorted({int(m) for *_, m in scene["drag"]})
+    on_pitch = [int(trk.player_ids[k]) for k in frame_state(trk, i, int(tp["team_id"]))["att"]]
+    found = [find_beneficiary(ctx, pseudo, i, created, exclude_pids=pullers, **kw)]
+    for pid in pullers:
+        if pid not in on_pitch:
+            continue
+        cm = team_created_without(ctx, tp, i, scene, pid)
+        if np.clip(cm, 0, None).sum() > 0:
+            found.append(find_beneficiary(ctx, pseudo, i, cm, exclude_pids=[q for q in on_pitch if q != pid], **kw))
+    found = [b for b in found if b is not None]
+    if not found:
+        return None
+    ranking = (pd.concat([b["ranking"] for b in found]).sort_values("benefit", ascending=False)
+               .drop_duplicates("player_id"))
+    ranking["share"] = ranking.benefit / max(ranking.benefit.sum(), 1e-12)
+    top = ranking.iloc[0]
+    stack = np.vstack([b["usable"] for b in found])
+    owners = np.vstack([b["owner"] for b in found])
+    pick = np.argmax(stack, axis=0)
+    return dict(col=int(top.col), player_id=int(top.player_id), name=top["name"], target=np.array([top.tx, top.ty]),
+                benefit=float(top.benefit), share=float(top.share), time_s=float(top.time_s), ease=float(top.ease),
+                dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
+                ranking=ranking, frame_idx=int(i), usable=stack.max(0), owner=owners[pick, np.arange(stack.shape[1])],
+                contested=bool(top.contested))
 
 OVERLAP_MIN = 0.25
 
@@ -1844,7 +1903,7 @@ def plot_overlap_case(run, ctx, ov, pt, out):
     sc = ov["scenes"][i]
     fig, axes = plt.subplots(1, 3, figsize=(19, 5.2))
     panels = [(ov["designed"][i] / ov["dmax"], "Purples", "Designed space (attacking-only lens)"),
-              (ov["real"][i] / ov["rmax"], "Greens", "Real space (defence-aware lens)"),
+              (ov["real"][i] / ov["rmax"], "Greens", "Real space (defense-aware lens)"),
               (ov["O"][i], "YlOrBr", "Overlap = prime space: designed AND open")]
     for ax, (m, cmap, title) in zip(axes, panels):
         ax._grid_ny, ax._grid_nx = g.ny, g.nx
