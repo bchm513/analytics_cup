@@ -357,11 +357,15 @@ The main settings are in Section 1 of `01_pipeline.ipynb`.
 |---|---|---|
 | `RUN_MIN_SPEED` | 2.24 m/s (5 mph) | speed to count as running (m/s; km/h ÷ 3.6) |
 | `ABNORMAL_MIN_M` | 3.0 m | movement relative to the team's own shift needed to count as abnormal |
+| `ABNORMAL_AHEAD_M` | 2.0 m | ...and how far he must get ahead of that shift in his own direction of travel (v9: running with the play doesn't count) |
+| `DRAG_MIN_SHARE` | 0.4 | share of the movement a defender must have the mover as his nearest attacker (0.5 until v8) |
+| `DRAG_MAX_DIST_M` | 20 m | an off-ball mover can only pull a defender who stays this close on average (v9) |
+| `PULL_RULES_IN_SCORING` | on (v9) | pressing and didn't-track-back defenders aren't credited to the mover |
 | `DEV_GROWTH_MIN` | 1.0 m | how much further from his expected spot a defender must get |
 | `OCCUPIED_R` | 5.0 m | a pulled defender's spot is still held if a teammate is this close |
 | `BEN_EXCLUDE_GROUPS` | GK, CB | never suggested as the player to run into the space |
 | `TEAMPLAY_JOIN_S` | 1.0 s | a movement joins a team play if it starts within this of the play's end |
-| `PIPELINE_VERSION` | v6 | results are cached per version |
+| `PIPELINE_VERSION` | v9 | results are cached per version |
 | `BASELINE_VERSION` | shape-v1 | the expected-position model is cached per version |
 
 The beneficiary weights (`W_SPACE`, `W_VALUE`, `W_FREE`, `W_REACH`, `OPEN_SCALE_M`) are in Section 13. They only
@@ -459,8 +463,9 @@ defender again over the play, from the start of the movement to the frame shown:
   ball, the defender was drawn to the ball (pressing), shown as such.
 - **Nobody nearby.** If no candidate within `ATTR_MAX_M` explains it, no line is drawn.
 
-`PULL_RULES_IN_SCORING` (off) applies the didn't-track-back and pressing rules to scoring too; it needs a rescore and
-a new `PIPELINE_VERSION`. Center-backs can pull defenders like anyone else; they are only never *suggested* as runners.
+`PULL_RULES_IN_SCORING` (on from v9) applies the didn't-track-back and pressing rules to scoring too: a defender who
+pressed the player on the ball, or simply didn't track back, isn't credited to the mover. The code (`attribute_pull`,
+`ball_carrier`) sits with the scoring rule in `01_pipeline.ipynb` section 8 so a rescore can use it. Center-backs can pull defenders like anyone else; they are only never *suggested* as runners.
 
 ## Positions (dashboard)
 
@@ -531,8 +536,9 @@ contested (never below 35% team color, so it stays readable). *Space created* us
 star is slightly smaller than before; pocket stars smaller still.
 
 **Contested.** A suggestion is contested when the chance a defender cuts the pass lane (all defenders combined, with
-the passer's turn) is over `LANE_CONTEST_P` (0.45), or the receiver arrives more than `SPOT_MARGIN_S` (1.5 s, turn
-included) after the nearest defender. About half of suggestions are contested.
+the passer's turn) is over `LANE_CONTEST_P` (0.35 from review set 3; was 0.45), or the receiver arrives more than
+`SPOT_MARGIN_S` (1.5 s, turn included) after the nearest defender. On the test matches that makes about 56% of
+suggestions contested (47% at 0.45); the lane check decides almost every call.
 *Who controls the pitch* is a soft spray in each team's color: five strokes from wide and very faint to narrow and
 stronger, so it fades toward its edges, rather than a thin line.
 
@@ -583,12 +589,21 @@ after it are padding for viewing only.
   in that case, but positions in those frames are estimates.
 - **Throw-ins** are kept on purpose (unlike corners, free kicks and goal kicks); short windows around them often give
   no contours.
-- **Pass difficulty.** The open/contested call is a little generous: reviewers sometimes judged the suggested pass
-  harder than shown (review set 2: R12, R21, R29).
+- **Pass difficulty.** The open/contested call was a little generous: reviewers judged the suggested pass harder than
+  shown in 7 cases over sets 2 and 3 (R12, R21, R29; R24, R26, R28, R30). `LANE_CONTEST_P` lowered to 0.35 for v9.
+  Passes are modeled along the ground at one speed, so a long or lofted pass is still only approximated.
+- **Running with the play.** In transitions a mover can stand out from his team's average shift just by running with
+  the attack (sets 2 and 3: R20; R11, R13, R15, R16). v9 adds `ABNORMAL_AHEAD_M`. Reviewers were themselves unsure on
+  these (R11: "dragging defenders out of position, good job to capture"), so the rule is deliberately mild.
+- **Attribution.** A defender is sometimes out of position for a reason other than the credited mover (set 3: R01,
+  R07, R17, R19). v9 adds `DRAG_MAX_DIST_M` and turns on `PULL_RULES_IN_SCORING`.
+- **Set-piece tagging.** A corner SkillCorner didn't tag as one can slip past the set-piece filter (set 3: R02).
+- **Suggestions.** Occasionally a better runner is one coming back toward the opened spot (set 3: R18), or better
+  space is out wide or behind the play (R22, R27); the suggestion picks the best single spot inside the opened space.
 - **Marginal pulls.** Small pulls where the expected position nearly overlaps the actual one are credited but hard to
   see (R23). `DRAG_MIN_DEV` is the setting to raise at the next rescore.
-- **Second defenders.** The model sometimes misses a second pulled defender (about 1 in 4 reviewed cases, set 1 more
-  than set 2). `DRAG_MIN_SHARE` is the setting to lower at the next rescore.
+- **Second defenders.** The model sometimes misses a second pulled defender (set 1: 35% of answered cases, set 2:
+  11%, set 3: 7%). `DRAG_MIN_SHARE` lowered from 0.5 to 0.4 for v9.
 
 ## Review findings
 
@@ -596,22 +611,23 @@ after it are padding for viewing only.
 README comes only from one large final blind review of the frozen model (planned at about 5–10% of all plays, drawn
 at random), so the README's "By eye" line holds placeholders until then.
 
-Pooled over both development review sets (60 cases, pipeline v8; "unsure" left out, 95% intervals):
+Pooled over the three development review sets (90 cases, pipeline v8; "unsure" left out, 95% intervals):
 
 | question | answered | yes |
 |---|---|---|
-| Real movement | 51 | 96% (87–99%) |
-| Pulled a defender | 46 | 93% (82–98%) |
-| Opened usable space | 43 | 91% (78–96%) |
-| Tracking looks wrong | 58 | 0% (0–6%) |
-| Marked pulled defenders correct | 42 | 90% (78–96%) |
-| Model missed a pulled defender | 39 | 23% (13–38%) |
-| Contours are the space that opened | 42 | 88% (75–95%) |
-| Suggested teammate sensible | 44 | 91% (79–96%) |
-| Open / contested call right | 38 | 79% (64–89%) |
+| Real movement | 73 | 96% (89–99%) |
+| Pulled a defender | 66 | 95% (87–98%) |
+| Opened usable space | 64 | 91% (81–96%) |
+| Tracking looks wrong | 86 | 0% (0–4%) |
+| Marked pulled defenders correct | 63 | 92% (83–97%) |
+| Model missed a pulled defender | 67 | 16% (9–27%) |
+| Contours are the space that opened | 67 | 91% (82–96%) |
+| Suggested teammate sensible | 73 | 93% (85–97%) |
+| Open / contested call right | 64 | 86% (75–92%) |
 
-Blind answers agree with the model 78% (pulled) and 79% (space); the model credits something the reviewer didn't see
-3% and 0% of the time. Set 2 alone: real 100%, marked defenders 95%, contested call 95%.
+Set 3 alone (30 cases, a fifth of them team plays): real 95%, marked defenders 95%, contours 96%, suggestion 97%,
+contested call 96%, missed a defender 7%. But "unsure" grew: 8 of 30 on *real movement*, mostly "running with the
+play", which the yes-rates hide.
 
 Themes from the notes:
 - **"No contours"** (8 of set 2's cases) were all cases the model didn't credit (sampled to catch misses) or with poor
@@ -622,4 +638,19 @@ Themes from the notes:
   risk now combines all defenders and the passer's turn).
 - **Marginal pulls / center-back drawn** (R18, R23) and **missed second defenders** (R25, R27): candidates for the
   tuning rescore (`DRAG_MIN_DEV`, `DRAG_MIN_SHARE`).
-- **Showcase-quality cases:** R04, R16, R17, R19, R22, R30 (set 2).
+- **Showcase-quality cases:** R04, R16, R17, R19, R22, R30 (set 2); R05, R10, R12, R14, R20, R23, R25, R29 (set 3).
+
+**Set 3 (v8 → v9).** Themes and what changed (details under Known limitations):
+
+| Theme | Cases | v9 change |
+|---|---|---|
+| Running with the play | R11, R13, R15, R16 (and R20 in set 2) | `ABNORMAL_AHEAD_M` 2 m |
+| Pull credited to the wrong mover | R01, R07, R17, R19, R08 | `DRAG_MAX_DIST_M` 20 m; `PULL_RULES_IN_SCORING` on |
+| Missed second defender | R06, R09, R21, R27 | `DRAG_MIN_SHARE` 0.5 → 0.4 |
+| Pass harder than suggested | R24, R26, R28, R30 | `LANE_CONTEST_P` 0.45 → 0.35 (display only) |
+| Corner not tagged | R02 | none (data) |
+| Better runner or space elsewhere | R18, R22, R27 | none (one-offs) |
+
+On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
+dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
+Check the effect with a fresh development review after the rescore.

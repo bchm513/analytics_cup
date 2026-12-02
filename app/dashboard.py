@@ -862,7 +862,7 @@ smaller matters (0.2 is a lot, 0.01 a little); it is not a probability. Lists sh
 position and phase of play, learned from the other matches. Being pulled is not a mistake: he may be doing his job.
 
 **Pulled.** A defender moving away from that spot, further over time, while nobody covers it, in response to a
-movement that stands out from his team's own shift. Keepers never count, and there is no space behind the keeper. The
+movement that stands out from his team's own shift (and gets ahead of it, so running with the play doesn't count). Keepers never count, and there is no space behind the keeper. The
 line goes to whoever best explains his movement (moving the same way, staying close): a mover, or the player on the
 ball when he was drawn to press it. No line when he simply didn't track back (his spot moved away from him while he
 barely moved) or when no mover nearby explains it.
@@ -876,7 +876,7 @@ smaller star marks the best runner into another separate pocket of opened space.
 his own pull opened, the player on the ball, anyone in an offside position, center-backs and keepers.
 
 **Contested.** Whether a pass played into the spot now would work. Two checks: the **pass's path** (is the chance
-that some defender cuts it out, all defenders combined and counting the passer's turn, over 45%?) and the **spot**
+that some defender cuts it out, all defenders combined and counting the passer's turn, over 35%?) and the **spot**
 (could a defender get there more than 1.5 s before the receiver can take the ball, counting the time he needs to turn
 if he is running the other way?). Either one makes it contested. The arrow and the space contours fade from the team's color (open) toward gray (contested), changing
 most between 25 and 75 on a 0-100 openness score; contested ones are dotted with a hollow star. Click a star for its

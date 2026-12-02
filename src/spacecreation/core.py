@@ -90,9 +90,11 @@ MIN_SEP = 4.0
 
 OCCUPIED_R = 5.0
 
-PIPELINE_VERSION = "v8"
+PIPELINE_VERSION = "v9"
 
 ABNORMAL_MIN_M = 3.0
+
+ABNORMAL_AHEAD_M = 2.0
 
 DEV_GROWTH_MIN = 1.0
 
@@ -131,7 +133,9 @@ DRAG_MIN_COS = 0.3
 
 DRAG_MIN_DEV = 1.5
 
-DRAG_MIN_SHARE = 0.5
+DRAG_MIN_SHARE = 0.4
+
+DRAG_MAX_DIST_M = 20.0
 
 CREATED_MAP_THRESHOLD = 0.15
 
@@ -754,7 +758,11 @@ def score_run(ctx: MatchContext, run) -> dict:
         return (P[ok].mean(0) - P0[ok].mean(0)) if ok else np.zeros(2)
 
     rel_run = (P[j] - P0[j]) - shift_without(st["att"], j)
-    abnormal = bool(np.linalg.norm(rel_run) >= ABNORMAL_MIN_M)
+    # ...and he has to get ahead of his team in his own direction of travel: when the whole team surges, a player
+    # who runs with it (or a step behind) shows a large relative movement without moving differently at all
+    own = P[j] - P0[j]
+    ahead = float(rel_run @ own / (np.linalg.norm(own) + 1e-9))
+    abnormal = bool(np.linalg.norm(rel_run) >= ABNORMAL_MIN_M and ahead >= ABNORMAL_AHEAD_M)
     rel_def = np.array([(P[k] - P0[k]) - shift_without(dfn, k) for k in dfn]) if len(dfn) else np.zeros((0, 2))
     cos = (rel_def @ rel_run) / (np.linalg.norm(rel_def, axis=1) * np.linalg.norm(rel_run) + 1e-9)
     moved = np.linalg.norm(rel_def, axis=1) >= DRAG_MIN_DISP          # moved differently from his own line
@@ -773,7 +781,8 @@ def score_run(ctx: MatchContext, run) -> dict:
         dragged = (drawn | (share >= DRAG_MIN_SHARE)) & moved & out_of_shape
     else:
         # An off-ball runner *drags* defenders: they track him and move with him (relative to their own teams).
-        dragged = (share >= DRAG_MIN_SHARE) & moved & (cos >= DRAG_MIN_COS) & out_of_shape
+        close = np.nanmean(dist[:, :, runner_pos], axis=0) <= DRAG_MAX_DIST_M   # stayed near enough to be pulled
+        dragged = (share >= DRAG_MIN_SHARE) & moved & (cos >= DRAG_MIN_COS) & out_of_shape & close
     if not abnormal:                     # moving with his team is not trying to make space: nobody is credited
         dragged = np.zeros(len(dfn), bool)
 
@@ -846,6 +855,83 @@ def score_run(ctx: MatchContext, run) -> dict:
                 attack_only_value=attack_only_value, ideal_x=ideal[0], ideal_y=ideal[1],
                 defence_map=coarse_sample(ctx, np.clip(created_map, 0, None) * vg).astype(np.float32),
                 attack_map=coarse_sample(ctx, vacated * ctx.value_grid).astype(np.float32))
+
+CARRIER_R_M = 2.0
+
+ATTRIBUTE_PULLS = True
+
+ATTR_MIN_FRAMES = 5
+
+ATTR_DIST_M = 10.0
+
+ATTR_MAX_M = 25.0
+
+LEFT_SHARE = 0.35
+
+LEFT_MAX_MOVE_M = 2.0
+
+PULL_RULES_IN_SCORING = True
+
+def ball_carrier(st, trk):
+    """The attacker on the ball (closest to it, within CARRIER_R_M), or None."""
+    P, ball = st["pos"], st["ball"]
+    if not len(st["att"]) or np.isnan(ball).any():
+        return None
+    d = np.linalg.norm(P[st["att"]] - ball, axis=1)
+    k = int(np.nanargmin(d))
+    return int(trk.player_ids[st["att"][k]]) if d[k] <= CARRIER_R_M else None
+
+def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None):
+    """Who (if anyone) pulled defender d_col between frames w0 and i, judged from how he moved.
+    Returns (player_id or None, kind): kind "pulled" (a mover's movement explains it), "ball" (he moved to press the
+    ball: credited to the player on the ball), "left" (he didn't track back: his spot moved away from him more than
+    he moved away from it, so nobody pulled him) or "none" (no candidate within ATTR_MAX_M moved in a way that
+    explains it). Candidates are scored by how well their own movement lines up with
+    the defender's (relative to each team's shift) and how close they stayed to him."""
+    trk = ctx.trk
+    if i - w0 < ATTR_MIN_FRAMES:
+        return None, "pulled"
+    s0, s1 = frame_state(trk, w0, team), frame_state(trk, i, team)
+    P0, P1 = s0["pos"], s1["pos"]
+    if np.isnan(P0[d_col, 0]) or np.isnan(P1[d_col, 0]):
+        return None, "pulled"
+
+    def shift(cols, skip):
+        ok = [c for c in cols if c != skip and ctx.role.get(trk.player_ids[c]) != "GK"
+              and not np.isnan(P0[c, 0]) and not np.isnan(P1[c, 0])]
+        return (P1[ok].mean(0) - P0[ok].mean(0)) if ok else np.zeros(2)
+
+    disp = (P1[d_col] - P0[d_col]) - shift(s1["dfn"], d_col)            # how he moved, beyond his team's shift
+    E0 = ctx.expected([d_col], "out", s0["ball"], trk.phase[w0], P0)[0]
+    E1 = ctx.expected([d_col], "out", s1["ball"], trk.phase[i], P1)[0]
+    if np.isnan(E0[0]) or np.isnan(E1[0]):
+        return None, "pulled"
+    grow = (P1[d_col] - E1) - (P0[d_col] - E0)                           # how much further from his spot he got
+    if np.linalg.norm(grow) > 1e-6:
+        own = float((P1[d_col] - P0[d_col]) @ grow / (grow @ grow))      # share of that he made himself
+        if own < LEFT_SHARE and np.linalg.norm(disp) < LEFT_MAX_MOVE_M:   # ...and he barely moved himself
+            return None, "left"
+    seg = trk.pos[w0:i + 1] * s1["sign"]
+    best, best_score, kind = None, 0.0, "pulled"
+    for c in list(cand_cols) + ([carrier_col] if carrier_col is not None else []):
+        if c is None or np.isnan(P0[c, 0]) or np.isnan(P1[c, 0]):
+            continue
+        if c == carrier_col:                                               # pressing: moving toward the ball
+            to = s1["ball"] - P0[d_col]
+            dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
+        else:
+            to = (P1[c] - P0[c]) - shift(s1["att"], c)
+            dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
+        if dist > ATTR_MAX_M:                                             # too far away to be the reason
+            continue
+        cos = float(disp @ to / (np.linalg.norm(disp) * np.linalg.norm(to) + 1e-9))
+        score = max(cos, 0.0) * np.exp(-dist / ATTR_DIST_M)
+        if score > best_score:
+            best, best_score = c, score
+            kind = "ball" if c == carrier_col else "pulled"
+    if best is None:                       # nobody close by moved in a way that explains it
+        return None, "none"
+    return int(trk.player_ids[best]), kind
 
 def score_occupation(ctx: MatchContext, events: pd.DataFrame) -> pd.DataFrame:
     trk = ctx.trk
@@ -1255,8 +1341,6 @@ MAX_POCKETS = 3
 
 OFFSIDE_TOL_M = 0.5
 
-CARRIER_R_M = 2.0
-
 BALL_SPEED = 15.0
 
 BALL_LAUNCH_S = 0.3
@@ -1267,27 +1351,13 @@ TARGET_AREA_FRAC = 0.6
 
 LANE_MARGIN_S = 0.5
 
-LANE_CONTEST_P = 0.45
+LANE_CONTEST_P = 0.35
 
 SPOT_MARGIN_S = 1.5
 
 TURN_S_PER_90 = 0.3
 
 LANE_SKIP_M = 2.0
-
-ATTRIBUTE_PULLS = True
-
-ATTR_MIN_FRAMES = 5
-
-ATTR_DIST_M = 10.0
-
-ATTR_MAX_M = 25.0
-
-LEFT_SHARE = 0.35
-
-LEFT_MAX_MOVE_M = 2.0
-
-PULL_RULES_IN_SCORING = False
 
 def offside_mask(st, att):
     """Which of these attackers (indices into st) stand in an offside position: in the opponent's half, ahead of the
@@ -1297,15 +1367,6 @@ def offside_mask(st, att):
     line = dx[1] if len(dx) > 1 else -np.inf
     x = P[att, 0]
     return (x > 0) & (x > ball[0] + OFFSIDE_TOL_M) & (x > line + OFFSIDE_TOL_M)
-
-def ball_carrier(st, trk):
-    """The attacker on the ball (closest to it, within CARRIER_R_M), or None."""
-    P, ball = st["pos"], st["ball"]
-    if not len(st["att"]) or np.isnan(ball).any():
-        return None
-    d = np.linalg.norm(P[st["att"]] - ball, axis=1)
-    k = int(np.nanargmin(d))
-    return int(trk.player_ids[st["att"][k]]) if d[k] <= CARRIER_R_M else None
 
 def possession_check(st):
     """False when the closest player to the ball (within CARRIER_R_M) is a defender: the possession tag may be off."""
@@ -1959,58 +2020,6 @@ def build_team_plays(runs: pd.DataFrame, passes: pd.DataFrame) -> pd.DataFrame:
         out["attacking_half"] = out.members.apply(lambda m: bool(runs.loc[m, "attacking_half"].any()))
         out["phase"] = out.members.apply(lambda m: runs.loc[m[0], "phase"])
     return out
-
-def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None):
-    """Who (if anyone) pulled defender d_col between frames w0 and i, judged from how he moved.
-    Returns (player_id or None, kind): kind "pulled" (a mover's movement explains it), "ball" (he moved to press the
-    ball: credited to the player on the ball), "left" (he didn't track back: his spot moved away from him more than
-    he moved away from it, so nobody pulled him) or "none" (no candidate within ATTR_MAX_M moved in a way that
-    explains it). Candidates are scored by how well their own movement lines up with
-    the defender's (relative to each team's shift) and how close they stayed to him."""
-    trk = ctx.trk
-    if i - w0 < ATTR_MIN_FRAMES:
-        return None, "pulled"
-    s0, s1 = frame_state(trk, w0, team), frame_state(trk, i, team)
-    P0, P1 = s0["pos"], s1["pos"]
-    if np.isnan(P0[d_col, 0]) or np.isnan(P1[d_col, 0]):
-        return None, "pulled"
-
-    def shift(cols, skip):
-        ok = [c for c in cols if c != skip and ctx.role.get(trk.player_ids[c]) != "GK"
-              and not np.isnan(P0[c, 0]) and not np.isnan(P1[c, 0])]
-        return (P1[ok].mean(0) - P0[ok].mean(0)) if ok else np.zeros(2)
-
-    disp = (P1[d_col] - P0[d_col]) - shift(s1["dfn"], d_col)            # how he moved, beyond his team's shift
-    E0 = ctx.expected([d_col], "out", s0["ball"], trk.phase[w0], P0)[0]
-    E1 = ctx.expected([d_col], "out", s1["ball"], trk.phase[i], P1)[0]
-    if np.isnan(E0[0]) or np.isnan(E1[0]):
-        return None, "pulled"
-    grow = (P1[d_col] - E1) - (P0[d_col] - E0)                           # how much further from his spot he got
-    if np.linalg.norm(grow) > 1e-6:
-        own = float((P1[d_col] - P0[d_col]) @ grow / (grow @ grow))      # share of that he made himself
-        if own < LEFT_SHARE and np.linalg.norm(disp) < LEFT_MAX_MOVE_M:   # ...and he barely moved himself
-            return None, "left"
-    seg = trk.pos[w0:i + 1] * s1["sign"]
-    best, best_score, kind = None, 0.0, "pulled"
-    for c in list(cand_cols) + ([carrier_col] if carrier_col is not None else []):
-        if c is None or np.isnan(P0[c, 0]) or np.isnan(P1[c, 0]):
-            continue
-        if c == carrier_col:                                               # pressing: moving toward the ball
-            to = s1["ball"] - P0[d_col]
-            dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
-        else:
-            to = (P1[c] - P0[c]) - shift(s1["att"], c)
-            dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
-        if dist > ATTR_MAX_M:                                             # too far away to be the reason
-            continue
-        cos = float(disp @ to / (np.linalg.norm(disp) * np.linalg.norm(to) + 1e-9))
-        score = max(cos, 0.0) * np.exp(-dist / ATTR_DIST_M)
-        if score > best_score:
-            best, best_score = c, score
-            kind = "ball" if c == carrier_col else "pulled"
-    if best is None:                       # nobody close by moved in a way that explains it
-        return None, "none"
-    return int(trk.player_ids[best]), kind
 
 def team_scene(ctx, tp, i, with_created=True):
     """One frame of a team play, in the attacking frame of the team in possession: every mover active so far, every
