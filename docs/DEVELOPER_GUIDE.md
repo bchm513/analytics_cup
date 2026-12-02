@@ -30,6 +30,7 @@ analytics-cup-football/
 │   ├── get_data.py            downloads the competition data (SkillCorner open data, optional pose)
 │   ├── run_all.py             runs everything in order (--quick: the two pose matches in ~15 min)
 │   ├── extract_core.py        regenerates src/spacecreation/core.py from the notebook
+│   ├── count_examples.py      counts movements and team plays, and sizes the final blind review
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -606,6 +607,10 @@ after it are padding for viewing only.
   11%, set 3: 7%). `DRAG_MIN_SHARE` lowered from 0.5 to 0.4 for v9.
 
 ## Review findings
+
+**Sizing the final review.** `python scripts/count_examples.py` counts every scored movement and team play and the
+review pool (the same rules as *Draw a new review set*), then gives the number of cases for 5% and 10% of it and how
+precise each would be (`--pct 5 10 15` for other shares, `--by-match` for one row per match).
 
 **Development reviews, not the reported accuracy.** These sets are feedback for tuning the model. The accuracy in the
 README comes only from one large final blind review of the frozen model (planned at about 5–10% of all plays, drawn
