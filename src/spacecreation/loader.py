@@ -107,16 +107,22 @@ def space_zones(runs: pd.DataFrame) -> pd.DataFrame:
 
 
 SET_PIECES = ("corner", "free_kick", "goal_kick")   # restarts left out (add "throw_in" to leave those out too)
-SET_PIECE_PASSES = 2      # ...until this many more possessions after the restart (the first pass and one more)
-SET_PIECE_MAX_S = 15.0    # ...but never longer than this
+SET_PIECE_PASSES = 3      # ...until this many more possessions after the restart (the restart and two more; 2
+                          #    until review set 4, which still found goal-kick plays)
+SET_PIECE_MAX_S = 20.0    # ...but never longer than this after the restart
+SET_PIECE_DEAD_MAX_S = 60.0   # the dead ball before the restart (players walking into position) is left out too,
+                              #    from the end of the last possession, up to this long
 SETTLED_POSS_S = 3.0      # "settled possession": the team's spell on the ball lasts at least this long
 
 
 def set_piece_windows(mid: int):
-    """(frame_start, frame_end) of each set-piece restart in a match: from just before the restart (SkillCorner's
-    game_interruption_before on the first possession) until possession has moved on SET_PIECE_PASSES more times
-    (the restart pass and one more), or the end of a set-play phase that started with it, whichever is later; at
-    most SET_PIECE_MAX_S. The play that follows still counts."""
+    """(frame_start, frame_end) of each set-piece restart in a match. A restart is the first possession after the
+    ball went dead, tagged by SkillCorner as game_interruption_before on that possession, or as
+    game_interruption_after on the one before it (some restarts carry only one of the two). The window runs from
+    when the ball went dead (the end of the previous possession, at most SET_PIECE_DEAD_MAX_S before), so players
+    walking into position for a goal kick don't count, until possession has moved on SET_PIECE_PASSES more times or
+    the end of a set-play phase that started with it, whichever is later; at most SET_PIECE_MAX_S after the
+    restart. The play that follows still counts."""
     try:
         ev, ph = core.load_events(mid), core.load_phases(mid)
     except (FileNotFoundError, OSError):
@@ -124,16 +130,20 @@ def set_piece_windows(mid: int):
     if "game_interruption_before" not in ev:
         return []
     pp = ev[ev.event_type == "player_possession"].sort_values("frame_start").reset_index(drop=True)
-    kind = pp.game_interruption_before.astype(str)
+    before = pp.game_interruption_before.astype(str).str.startswith(SET_PIECES).to_numpy()
+    after = (pp.game_interruption_after.astype(str).str.startswith(SET_PIECES).shift(1, fill_value=False).to_numpy()
+             if "game_interruption_after" in pp else np.zeros(len(pp), bool))
     out = []
-    for k in np.flatnonzero(kind.str.startswith(SET_PIECES).to_numpy()):
+    for k in np.flatnonzero(before | after):
         f0 = int(pp.frame_start.iat[k])
+        dead = int(pp.frame_end.iat[k - 1]) if k > 0 else f0 - 20      # when the ball went dead
+        a0 = max(min(dead, f0 - 20), f0 - int(SET_PIECE_DEAD_MAX_S * 10))
         nxt = k + SET_PIECE_PASSES
         f1 = int(pp.frame_start.iat[nxt]) if nxt < len(pp) else f0 + int(SET_PIECE_MAX_S * 10)
         sp = ph[(ph.team_in_possession_phase_type == "set_play") & (ph.frame_start <= f0 + 100) & (ph.frame_end >= f0)]
         if len(sp):
             f1 = max(f1, int(sp.frame_end.max()))
-        out.append((f0 - 20, min(f1, f0 + int(SET_PIECE_MAX_S * 10))))
+        out.append((a0, min(f1, f0 + int(SET_PIECE_MAX_S * 10))))
     return out
 
 

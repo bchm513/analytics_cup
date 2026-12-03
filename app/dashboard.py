@@ -584,8 +584,8 @@ def precompute_teamplay(mid, k):
     same = np.flatnonzero(trk.period == trk.period[i_start])
     lo = int(max(i_start - core.TEAMPLAY_LEAD_S * core.FPS, same[0]))
     hi = int(min(i_end + core.TEAMPLAY_BUFFER_S * core.FPS, same[-1]))
-    if tp.pass_frame is not None:                              # at least PASS_AFTER_S after the pass
-        hi = int(min(max(hi, int(trk.idx(int(tp.pass_frame))) + core.PASS_AFTER_S * core.FPS), same[-1]))
+    if tp.pass_frame is not None:                              # the pass, if it's part of the play (core.view_end)
+        hi = int(min(core.view_end(trk, hi, i_end, int(trk.idx(int(tp.pass_frame)))), same[-1]))
     lo, hi = core.pad_window(trk, lo, hi, i_start)           # at least MIN_VIEW_S on screen (context only)
     idxs = list(range(lo, hi + 1))
     tpd = dict(team_id=team, match_id=int(mid), members=list(tp.members))
@@ -666,7 +666,7 @@ def precompute_teamplay(mid, k):
     marks = {}
     for key, lab in ((i_start, "start"), (peak, "peak"), (i_pass if i_pass is not None and i_pass <= hi else None,
                                                           "pass")):
-        if key is not None and key in pos:          # the end of the window has its own tick (window_end)
+        if key is not None and key in pos:
             n = pos[key]
             marks[n] = f"{marks[n]} / {lab}" if n in marks else lab
     counts = {}
@@ -688,7 +688,7 @@ def precompute_teamplay(mid, k):
                 if pass_row is not None else "No pass: the play ends without one"),
                "",
                "Never suggested: a mover for space his own pull opened, the player on the ball, anyone in an offside "
-               "position, center-backs and keepers."]
+               "position, keepers, and center-backs into the final third."]
     sk_n = int(VERIFY.loc[[m for m in abnormal if m in VERIFY.index], "sk"].sum()) if abnormal else 0
     hits = [m for m in abnormal if verify_mask("hit").get(m, False)]
     summary += ["", "**Checks against known examples**",
@@ -873,7 +873,9 @@ movers in the same moment.
 **Usable space and the star.** Opened space a teammate can use: strong lines where a teammate can get there first,
 faint where nobody can. The star is the best spot, inside the opened space, for the teammate who gains most; a
 smaller star marks the best runner into another separate pocket of opened space. Never suggested: a mover for space
-his own pull opened, the player on the ball, anyone in an offside position, center-backs and keepers.
+his own pull opened, the player on the ball, anyone in an offside position, keepers, and center-backs into the
+final third (a center-back stepping into space elsewhere in the opponent's half can be suggested). Long passes count
+as harder: past 25 m, the further the spot from the ball, the less it counts and the more likely it reads as contested.
 
 **Contested.** Whether a pass played into the spot now would work. Two checks: the **pass's path** (is the chance
 that some defender cuts it out, all defenders combined and counting the passer's turn, over 35%?) and the **spot**
@@ -888,11 +890,14 @@ of the defense's half, the final third, the penalty box. Lists and the zone repo
 space is scored); a play's summary gives the center at its peak.
 
 **Timeline.** Every play is shown for at least 5 seconds; frames outside the movement's own window are context only.
-*Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments; the dashed amber *window ends* tick marks
-the end of the movement's own window. When a short window would show no space, the drawing starts up to 2 s early.
+*Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments. Each play is shown from 1 s before the
+movement to 1 s after it (or its peak); the team's next pass is included, with 2 s after it, only if it comes within
+3 s. Short plays get extra context, mostly before. When a short window would show no space, the drawing starts up
+to 2 s early.
 
 **Positions** are the match-sheet roles, with left and right swapped when a player has been playing on the other
-side for the last 45 s. **Set pieces** (corners, free kicks, goal kicks; not throw-ins) are left out; the play that follows still counts.
+side for the last 45 s. **Set pieces** (corners, free kicks, goal kicks; not throw-ins) are left out, from the moment the ball goes dead
+until possession has moved on three times; the play that follows still counts.
 
 **Limitations.** Possession comes from SkillCorner's tags; when a defender is closest to the ball a note appears and
 suggestions may be off. Offside is judged from positions at that frame. Team-play totals add each mover's space, so

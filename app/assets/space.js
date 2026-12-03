@@ -424,6 +424,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       return [{data: traces, layout: baseLayout(shapes, anns)}, table, `${f.clock}   ${f.stage}`, card];
     },
 
+    // why a play has no (or only faint) contours; hidden in blind review until the model is revealed
+    notice: function (data, blind) {
+      const hide = {display: "none"};
+      if (!data || !data.notice || blind) return ["", hide];
+      return [data.notice, {}];
+    },
     timeline: function (data, blind) {
       if (!data || !data.frames) return [1, {}, "", "Pick a play from the list", {}];
       const marks = {};
@@ -431,12 +437,6 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       for (const [k, lab] of Object.entries(data.marks || {}))
         if (!blind) marks[k] = {label: lab};
         else if (String(lab).includes("start")) marks[k] = {label: "start"};
-      // where the movement's own window ends (everything after is added for viewing): a distinct amber tick
-      if (data.window_end !== undefined && data.window_end !== null) {
-        const k = data.window_end, prev = marks[k] ? marks[k].label + " / " : "";
-        marks[k] = {label: prev + "window ends", style: {color: "#b45309", fontStyle: "italic", fontWeight: 600,
-                                                          borderLeft: "2px dashed #b45309", paddingLeft: "3px"}};
-      }
       const col = data.colors && data.colors.att;                 // the team on the ball, in its color
       const title = blind ? String(data.title || "").split(" (")[0] : data.title;   // no run-type label while blind
       return [data.frames.length - 1, marks, blind ? "" : data.summary, title, col ? {color: col} : {}];

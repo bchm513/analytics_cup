@@ -98,7 +98,9 @@ ABNORMAL_AHEAD_M = 2.0
 
 DEV_GROWTH_MIN = 1.0
 
-BEN_EXCLUDE_GROUPS = ("GK", "CB")
+BEN_EXCLUDE_GROUPS = ("GK",)
+
+CB_FINAL_THIRD_ONLY = True
 
 KEEPER_BUFFER_M = 1.0
 
@@ -1293,11 +1295,15 @@ ATT_C, DEF_C, BEN_C = "#d62728", "#1f77b4", "#2ca02c"
 
 REACTION_S, VMAX, ARRIVAL_SIGMA = 0.7, 7.0, 0.45
 
-GIF_PRE_S, GIF_POST_S = 2.5, 3.0
+GIF_PRE_S, GIF_POST_S = 1.0, 1.0
 
 MIN_VIEW_S = 5.0
 
+PAD_BEFORE_SHARE = 2 / 3
+
 PASS_AFTER_S = 2.0
+
+PASS_SHOW_S = 3.0
 
 PAUSE_START_S, PAUSE_PEAK_S = 0.8, 2.5
 
@@ -1391,6 +1397,19 @@ def opened_pockets(ctx, opened):
     masks = [m for m in masks if opened[m].sum() >= POCKET_MIN_SHARE * tot]
     return sorted(masks, key=lambda m: -opened[m].sum())[:MAX_POCKETS]
 
+PASS_LONG_M = 25.0
+
+PASS_LONG_SPAN_M = 30.0
+
+LONG_PASS_RISK = 0.4
+
+PITCH_LEN, PITCH_HALF_LEN = 105.0, 52.5
+
+def pass_long_risk(dist):
+    """Extra chance a pass of `dist` metres goes astray just from its length: 0 up to PASS_LONG_M, rising to
+    LONG_PASS_RISK at PASS_LONG_M + PASS_LONG_SPAN_M."""
+    return LONG_PASS_RISK * np.clip((np.asarray(dist, float) - PASS_LONG_M) / PASS_LONG_SPAN_M, 0, 1)
+
 def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     """How hard is it to get the ball to `spot` for teammate r_col right now? The whole pass, not just the race:
       lane   the pass's path: the best margin any defender has to reach a point on it before the ball
@@ -1429,9 +1448,10 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
         lane_margin = float(each.min())
         p_each = sig(each + LANE_MARGIN_S)
         p_lane = float(1 - np.prod(1 - p_each))                             # any of them cuts it out
+        p_lane = float(1 - (1 - p_lane) * (1 - pass_long_risk(dist)))        # ...or the long ball goes astray
         in_lane = int((p_each > 0.2).sum())
     else:
-        lane_margin, p_lane, in_lane = 99.0, 0.0, 0
+        lane_margin, p_lane, in_lane = 99.0, float(pass_long_risk(dist)), 0
     p_spot = float(sig(spot_margin + SPOT_MARGIN_S))
     contested = bool(p_lane > LANE_CONTEST_P or spot_margin < -SPOT_MARGIN_S)
     return dict(lane=round(p_lane, 3), spot=round(p_spot, 3), lane_defenders=in_lane, passer_turn_deg=round(p_ang),
@@ -1487,11 +1507,19 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
         return None                                                   # space opened, but none of it is usable now
     t_att = arrival_times(P[att], V[att], pts)
     t_def = arrival_times(P[st["dfn"]], V[st["dfn"]], pts).min(0)
+    if CB_FINAL_THIRD_ONLY:                # center-backs: anywhere but the final third
+        is_cb = np.array([ROLE_GROUP.get(ctx.role.get(trk.player_ids[k]), "OTHER") == "CB" for k in att])
+        final_third = pts[:, 0] >= PITCH_HALF_LEN - PITCH_LEN / 3
+        cb_block = is_cb[:, None] & final_third[None]
+    else:
+        cb_block = np.zeros((len(att), len(pts)), bool)
+    # long passes are harder: a spot far from the ball counts for less (see pass_long_risk)
+    long_pen = 1 - pass_long_risk(np.linalg.norm(pts - ball, axis=1))
     ease = 1 / (1 + np.exp(-(t_def - t_att) / ARRIVAL_SIGMA))          # (teammates, cells)
     near = np.linalg.norm(pts[None] - P[att][:, None], axis=-1) < TEAM_CLEAR_M   # (teammates, cells)
     others_there = near.sum(0)[None] - near                            # other teammates already at each spot
     crowd = np.where(others_there > 0, CROWD_FACTOR, 1.0)
-    score = (ease ** W_REACH) * gain[None] * crowd
+    score = (ease ** W_REACH) * gain[None] * crowd * long_pen[None] * ~cb_block
     benefit = score.sum(1) * ctx.grid.cell_area
     if benefit.max() <= 0:
         return None
@@ -1668,23 +1696,31 @@ def space_peak(ctx, run, step: int = 2):
     return (int(idxs[k]) if len(idxs) else e), (vals[k] if vals else 0.0)
 
 def pad_window(trk, lo, hi, ref):
-    """Widen a viewing window [lo, hi] to at least MIN_VIEW_S, adding context equally before and after (same period
-    as frame `ref`). Viewing only: nothing outside the movement's own window is scored."""
+    """Widen a viewing window [lo, hi] to at least MIN_VIEW_S, adding PAD_BEFORE_SHARE of the extra context before
+    and the rest after (same period as frame `ref`). Viewing only: nothing outside the movement's window is scored."""
     same = np.flatnonzero(trk.period == trk.period[ref])
     need = int(MIN_VIEW_S * FPS) - (hi - lo + 1)
     if need > 0:
-        lo, hi = lo - need // 2 - need % 2, hi + need // 2
+        before = int(round(need * PAD_BEFORE_SHARE))
+        lo, hi = lo - before, hi + (need - before)
+        if lo < same[0]:                                 # the period starts: put the rest after
+            hi, lo = hi + int(same[0] - lo), int(same[0])
     lo, hi = max(lo, int(same[0])), min(hi, int(same[-1]))
     return int(lo), int(hi)
+
+def view_end(trk, hi, end, cut):
+    """End of a viewing window: `hi`, extended to PASS_AFTER_S after the team's next pass (`cut`) only when that pass
+    comes within PASS_SHOW_S of the movement's (or play's) `end`."""
+    if cut is not None and cut <= end + int(PASS_SHOW_S * FPS):
+        hi = max(hi, int(cut + PASS_AFTER_S * FPS))
+    return int(min(hi, len(trk.frames) - 1))
 
 def gif_window(ctx, run, peak):
     trk = ctx.trk
     a, e = int(run.idx_start), int(run.idx_end)
     lo = max(a - int(GIF_PRE_S * FPS), 0)
-    hi = min(max(e, peak) + int(GIF_POST_S * FPS), len(trk.frames) - 1)
-    cut = pass_cutoff(ctx, run)
-    if cut is not None:                                  # keep watching at least PASS_AFTER_S after the pass
-        hi = min(max(hi, int(cut + PASS_AFTER_S * FPS)), len(trk.frames) - 1)
+    end = max(e, peak)
+    hi = view_end(trk, end + int(GIF_POST_S * FPS), end, pass_cutoff(ctx, run))
     lo, hi = pad_window(trk, lo, hi, a)
     idxs = np.arange(lo, hi + 1)
     return idxs[trk.period[idxs] == trk.period[a]]

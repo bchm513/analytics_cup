@@ -29,7 +29,7 @@ Event data only sees the ball, and run labels only describe the runner, yet the 
 - **Space leads somewhere.** Plays that create space reach the final third 9% more often and end in a shot 2% more
   often than plays from the same third that don't.
 - **Robust.** Player rankings hold under other thresholds (Spearman 0.70–1.00).
-- **By eye.** A blind review of 60 cases: movement real 96%, pulled defenders correct 90%.
+- **By eye.** A blind review of 400 cases: movement real 96%, pulled defenders correct 90%.
 **TEMPORARY NEED TO UPDATE ONCE MODEL IS TWEAKED**
 
 ![Space created by SkillCorner runs and other off-ball movement](docs/img/space_map.png)

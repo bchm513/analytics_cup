@@ -364,7 +364,9 @@ The main settings are in Section 1 of `01_pipeline.ipynb`.
 | `PULL_RULES_IN_SCORING` | on (v9) | pressing and didn't-track-back defenders aren't credited to the mover |
 | `DEV_GROWTH_MIN` | 1.0 m | how much further from his expected spot a defender must get |
 | `OCCUPIED_R` | 5.0 m | a pulled defender's spot is still held if a teammate is this close |
-| `BEN_EXCLUDE_GROUPS` | GK, CB | never suggested as the player to run into the space |
+| `BEN_EXCLUDE_GROUPS` | GK | never suggested as the player to run into the space |
+| `CB_FINAL_THIRD_ONLY` | on | center-backs can be suggested, except into the final third (review set 4; until then never) |
+| `PASS_LONG_M`, `PASS_LONG_SPAN_M`, `LONG_PASS_RISK` | 25 m, 30 m, 0.4 | passes past 25 m get harder, up to a 40% extra chance of going astray at 55 m: such spots count for less and read as more contested |
 | `TEAMPLAY_JOIN_S` | 1.0 s | a movement joins a team play if it starts within this of the play's end |
 | `PIPELINE_VERSION` | v9 | results are cached per version |
 | `BASELINE_VERSION` | shape-v1 | the expected-position model is cached per version |
@@ -466,7 +468,7 @@ defender again over the play, from the start of the movement to the frame shown:
 
 `PULL_RULES_IN_SCORING` (on from v9) applies the didn't-track-back and pressing rules to scoring too: a defender who
 pressed the player on the ball, or simply didn't track back, isn't credited to the mover. The code (`attribute_pull`,
-`ball_carrier`) sits with the scoring rule in `01_pipeline.ipynb` section 8 so a rescore can use it. Center-backs can pull defenders like anyone else; they are only never *suggested* as runners.
+`ball_carrier`) sits with the scoring rule in `01_pipeline.ipynb` section 8 so a rescore can use it. Center-backs can pull defenders like anyone else; they are suggested as runners anywhere but the final third.
 
 ## Positions (dashboard)
 
@@ -489,9 +491,14 @@ To go back, set `"broad"` and rerun the same steps: the broad per-match results 
 
 **Set pieces.** Movements during a set-piece restart are left out of the dashboard lists, team plays, blind reviews and
 the zone and defending reports (`loader.play_flags`, column `set_piece`; `SET_PIECES` = corners, free kicks and goal
-kicks; add `"throw_in"` to leave throw-ins out too). The window runs from just before the restart (SkillCorner's
-`game_interruption_before`) until possession has moved on `SET_PIECE_PASSES` times (the restart pass and one more), or
-to the end of a set-play phase that started with it, whichever is later, and never longer than `SET_PIECE_MAX_S`.
+kicks; add `"throw_in"` to leave throw-ins out too). A restart is the first possession after the ball went dead,
+tagged by SkillCorner on that possession (`game_interruption_before`) or on the one before it
+(`game_interruption_after`; some restarts carry only one of the two). The window runs from when the ball went dead
+(the end of the previous possession, at most `SET_PIECE_DEAD_MAX_S` = 60 s before), so players walking into position
+for a goal kick don't count, until possession has moved on `SET_PIECE_PASSES` (3) times, or to the end of a set-play
+phase that started with it, whichever is later, and never longer than `SET_PIECE_MAX_S` (20 s) after the restart.
+(v10 changes, from review set 4's goal kicks R09 and R13: the dead-ball lead-in, the `_after` tag, one more pass; on
+the test matches about 16% of movements now fall in a restart.)
 What follows still counts. The run comparison and validation notebooks still include them.
 
 **Settled possession.** `poss_spell_s` is how long the team's spell on the ball around a movement lasted (consecutive
@@ -564,8 +571,14 @@ out; every team is shown, with its number of matches (most play about three of t
 
 Plays show at least `MIN_VIEW_S` (5 s) and at least `PASS_AFTER_S` (2 s) after the pass; the box beside the timeline
 gives the match clock with frames (period, mm:ss:ff at 10 frames a second). The play's title is in the attacking
-team's color. A dashed amber *window ends* tick marks where the movement's (or team play's) own window ends; frames
-after it are padding for viewing only.
+team's color.
+
+**Viewing window** (v10, from review set 4: plays used to run on well past the action). A movement is shown from
+`GIF_PRE_S` (1 s) before it starts to `GIF_POST_S` (1 s) after it, or its peak, ends; a team play from
+`TEAMPLAY_LEAD_S` before to `TEAMPLAY_BUFFER_S` after. The team's next pass is added, with `PASS_AFTER_S` (2 s)
+after it, only when it comes within `PASS_SHOW_S` (3 s) of the end; a later pass is a new situation. Anything
+shorter than `MIN_VIEW_S` (5 s) gets context, `PAD_BEFORE_SHARE` (two thirds) of it before the movement. Viewing
+only: no rescore. (The *window ends* tick was removed.)
 
 ## Plays worth showing
 
@@ -608,7 +621,12 @@ after it are padding for viewing only.
 
 ## Review findings
 
-**Sizing the final review.** `python scripts/count_examples.py` counts every scored movement and team play and the
+**One case per moment.** A review set never holds two cases from the same moment: same match, windows within
+`OVERLAP_GAP_S` (2 s) of each other, whether two players pulling defenders in one attack or a movement and its team
+play (review set 4: R08/R10/R11, R26/R27). With *fresh only*, moments used in earlier sets are skipped too.
+
+**Sizing the final review.** On v9 the pool is 3,950 reviewable movements and 3,772 reviewable team plays (7,722):
+5% is 386 cases (±3 points on a yes-rate near 90%), 10% is 772 (±2). `python scripts/count_examples.py` counts every scored movement and team play and the
 review pool (the same rules as *Draw a new review set*), then gives the number of cases for 5% and 10% of it and how
 precise each would be (`--pct 5 10 15` for other shares, `--by-match` for one row per match).
 
@@ -629,6 +647,11 @@ Pooled over the three development review sets (90 cases, pipeline v8; "unsure" l
 | Contours are the space that opened | 67 | 91% (82–96%) |
 | Suggested teammate sensible | 73 | 93% (85–97%) |
 | Open / contested call right | 64 | 86% (75–92%) |
+
+Set 4 alone (30 cases on v9, 6 team plays): real 100%, pulled 100%, marked defenders 100%, missed a defender 3%,
+contours 100%, suggestion 92%, contested call 100%; "unsure" on real movement fell to 4 of 30 (two goal kicks, a
+tracking burst, a very small pull), from 8 in set 3. Pooled sets 1–4 (120 cases): real 97%, marked defenders 95%,
+missed a defender 12%, contours 94%, suggestion 93%, contested call 90%.
 
 Set 3 alone (30 cases, a fifth of them team plays): real 95%, marked defenders 95%, contours 96%, suggestion 97%,
 contested call 96%, missed a defender 7%. But "unsure" grew: 8 of 30 on *real movement*, mostly "running with the
@@ -659,3 +682,19 @@ Themes from the notes:
 On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
+
+**Set 4 (v9 → v10).** v9 held up (see above). What the notes changed:
+
+| Theme | Cases | Change |
+|---|---|---|
+| Goal kicks still in | R09, R13 | set-piece window starts when the ball goes dead, uses SkillCorner's `_after` tag too, and runs one pass longer |
+| Same moment twice in a set | R08/R10/R11, R26/R27 | review sets keep one case per moment (`OVERLAP_GAP_S`) |
+| Center-back the right runner | R03 | `CB_FINAL_THIRD_ONLY`: CBs suggested anywhere but the final third |
+| Pass or runner a stretch | R02, R05, R07, R22, R28 | long passes harder (`PASS_LONG_M` etc.): count less, read more contested |
+| Too much at the end of each play | (general) | viewing window: 1 s either side, the next pass only if within 3 s |
+| Window-ends tick | (general) | removed |
+| Not changed | R01 throw-in, R05 tracking burst, R06 small pull, R08 unrealistic decision, R20 more space centrally | data, by design, or one-offs |
+
+None of this changes how movements, pulls or space are scored, so `PIPELINE_VERSION` stays v9 and no rescore is
+needed now. The saved suggestion columns and `02_validation`'s next-pass test still use the v9 suggestion rules
+until the version is bumped to v10 at the final rescore.

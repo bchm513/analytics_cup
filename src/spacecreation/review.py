@@ -46,6 +46,35 @@ COMPARE = {  # the model's answer for blind questions that can be checked agains
     "space": ("Model credits space in the opponent's half", lambda c: c.created_opp_half > MIN_SPACE),
 }
 MIN_SPACE = 0.0005   # below this, a movement's space is rounding noise and counts as none
+OVERLAP_GAP_S = 2.0  # a set never holds two cases from the same moment: same match, windows within this of each other
+                     # (two players pulling defenders in one attack, or a movement and its team play; review set 4)
+
+
+class _Taken:
+    """Windows already in the set (and in earlier sets), by match, to keep each moment in at most one case."""
+
+    def __init__(self, fps=10):
+        self.by_match, self.gap = {}, int(OVERLAP_GAP_S * fps)
+
+    def clash(self, m, f0, f1):
+        return any(f0 <= b + self.gap and f1 >= a - self.gap for a, b in self.by_match.get(int(m), ()))
+
+    def add(self, m, f0, f1):
+        self.by_match.setdefault(int(m), []).append((int(f0), int(f1)))
+
+
+def _draw(pool, k, taken, rng):
+    """Up to k rows of `pool` in random order, skipping any whose window clashes with one already taken."""
+    out = []
+    for idx in rng.permutation(pool.index.to_numpy()) if len(pool) else []:
+        if len(out) >= k:
+            break
+        r = pool.loc[idx]
+        if taken.clash(r.match_id, r.frame_start, r.frame_end):
+            continue
+        taken.add(r.match_id, r.frame_start, r.frame_end)
+        out.append(idx)
+    return pool.loc[out]
 
 STRATA = [("top", 0.3), ("random credited", 0.4), ("random not credited", 0.2), ("low data quality", 0.1)]
 ANSWER_META = ["case_id", "revealed", "notes", "updated"]
@@ -120,10 +149,14 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
     if settled and "poss_spell_s" in R:            # only settled possession (unknown spells kept)
         R = R[~(R.poss_spell_s < settled)]
     seen = set()
-    if fresh_only:                                 # never re-draw anything from an earlier set
+    taken = _Taken(getattr(core, "FPS", 10))       # moments already used, in this set and (fresh_only) earlier ones
+    if fresh_only:                                 # never re-draw a moment from an earlier set
         for old in list_sets(core):
             c = pd.read_csv(root(core) / old / "cases.csv")
             seen |= set(zip(c.match_id.astype(int), c.player_id.astype(int), c.frame_start.astype(int)))
+            if "frame_end" in c:
+                for m, f0, f1 in zip(c.match_id, c.frame_start, c.frame_end):
+                    taken.add(m, f0, f1)
         if seen:
             key = list(zip(R.match_id.astype(int), R.player_id.astype(int), R.frame_start.astype(int)))
             R = R[[k not in seen for k in key]]
@@ -157,10 +190,9 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
         k = max(1, int(round(n_ind * share)))
         pool = pools[label].drop(index=list(used), errors="ignore")
         if label == "top":
-            take = pool.head(min(len(pool), k * 3))
-            take = take.loc[rng.choice(take.index, min(k, len(take)), replace=False)] if len(take) else take
+            take = _draw(pool.head(min(len(pool), k * 3)), k, taken, rng)
         else:
-            take = pool.loc[rng.choice(pool.index, min(k, len(pool)), replace=False)] if len(pool) else pool
+            take = _draw(pool, k, taken, rng)
         used |= set(take.index)
         picked.append(take.assign(stratum=label))
     S = pd.concat(picked)
@@ -168,8 +200,7 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
     if short > 0:                                   # a group ran short: fill from credited movements left over
         rest = credited.drop(index=list(used), errors="ignore")
         if len(rest):
-            S = pd.concat([S, rest.loc[rng.choice(rest.index, min(short, len(rest)), replace=False)].assign(
-                stratum="random credited")])
+            S = pd.concat([S, _draw(rest, short, taken, rng).assign(stratum="random credited")])
     S = S.head(n_ind)
     names = core.mins["name"] if "name" in core.mins else pd.Series(dtype=str)
     rows = pd.DataFrame({
@@ -183,9 +214,9 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
         TP = TP.sort_values("space", ascending=False)
         top_k = int(round(n_team * 0.35))
         tk = TP.head(max(top_k * 3, top_k))
-        t1 = tk.loc[rng.choice(tk.index, min(top_k, len(tk)), replace=False)] if top_k and len(tk) else tk.iloc[0:0]
+        t1 = _draw(tk, top_k, taken, rng) if top_k and len(tk) else tk.iloc[0:0]
         rest = TP.drop(index=t1.index)
-        t2 = rest.loc[rng.choice(rest.index, min(n_team - len(t1), len(rest)), replace=False)] if len(rest) else rest
+        t2 = _draw(rest, n_team - len(t1), taken, rng)
         TT = pd.concat([t1.assign(stratum="team play, top"), t2.assign(stratum="team play, random")])
         drag = core.RUNS.n_dragged
         rows = pd.concat([rows, pd.DataFrame({
