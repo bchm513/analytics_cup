@@ -166,6 +166,8 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .review-q--off { opacity: 0.45; }
 .review-ynu label { font-size: 13px; }
 .review-reveal { width: 100%; margin: 4px 0 8px; }
+.review-good { width: 100%; margin: 2px 0 6px; font-size: 12px; }
+.review-good:disabled { opacity: .45; cursor: default; }
 .review-notes { width: 100%; min-height: 60px; font-family: inherit; font-size: 13px; border: 1px solid #dfe5e1;
                 border-radius: 4px; padding: 6px 8px; box-sizing: border-box; }
 .review-saved { font-size: 12px; color: #5c6b63; margin: 2px 0 10px; }
@@ -188,3 +190,8 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
                    animation: review-slide 1.1s ease-in-out infinite; }
 @keyframes review-slide { from { left: -35%; } to { left: 100%; } }
 .review-call p { font-size: 12.5px; font-weight: 400; background: #f4f8f6; border: 1px solid #cfe0d9; border-radius: 4px; padding: 6px 10px; margin: 6px 0 0; }
+
+/* note above the pitch when a play has no (or only faint) contours */
+.play-notice { margin: 4px 0 8px; padding: 8px 12px; border-left: 3px solid #b45309; background: #fdf6ec;
+  border-radius: 6px; font-size: 13px; color: #4a3a22; }
+.play-notice p { margin: 0; }

@@ -31,7 +31,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 1))   # quiets a harmless Windows warning
+import warnings
+
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 1))
+# Harmless on Windows: joblib can't count physical cores (it falls back to logical ones) and prints a traceback
+warnings.filterwarnings("ignore", message="Could not find the number of physical cores")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 

@@ -90,13 +90,17 @@ MIN_SEP = 4.0
 
 OCCUPIED_R = 5.0
 
-PIPELINE_VERSION = "v9"
+PIPELINE_VERSION = "v10"
 
 ABNORMAL_MIN_M = 3.0
 
 ABNORMAL_AHEAD_M = 2.0
 
 DEV_GROWTH_MIN = 1.0
+
+EXPECTED_FROM_START = True
+
+OFFSET_CARRY_MAX_M = 20.0
 
 BEN_EXCLUDE_GROUPS = ("GK",)
 
@@ -729,6 +733,30 @@ def keeper_mask(ctx: MatchContext, st: dict) -> np.ndarray:
 def coarse_sample(ctx: MatchContext, m: np.ndarray) -> np.ndarray:
     return m[ctx.grid.cell(ctx.coarse.points)]
 
+def start_offset(ctx, cols, a, team):
+    """Each defender's offset from his expected spot when the movement began (attacking frame), capped at
+    OFFSET_CARRY_MAX_M; zero when EXPECTED_FROM_START is off or the spot is unknown. Added to the expected spot at
+    any later frame, it gives where he would have been had the movement not happened: still as far off his spot as
+    he already was, so a defender who was out of position before the draw is not credited as pulled."""
+    cols = np.asarray(cols, int)
+    off = np.zeros((len(cols), 2))
+    if not EXPECTED_FROM_START or not len(cols):
+        return off
+    trk = ctx.trk
+    st0 = frame_state(trk, a, team)
+    E0 = ctx.expected(cols, "out", st0["ball"], trk.phase[a], st0["pos"])
+    off = st0["pos"][cols] - E0
+    off[np.isnan(off).any(1)] = 0.0
+    n = np.linalg.norm(off, axis=1, keepdims=True)
+    return np.where(n > OFFSET_CARRY_MAX_M, off * OFFSET_CARRY_MAX_M / np.maximum(n, 1e-9), off)
+
+def expected_from_start(ctx, cols, i, team, a, st=None):
+    """Expected spots at frame i plus each defender's offset at the movement's start frame a (see start_offset)."""
+    trk = ctx.trk
+    st = st or frame_state(trk, i, team)
+    E = ctx.expected(cols, "out", st["ball"], trk.phase[i], st["pos"]) if len(cols) else np.zeros((0, 2))
+    return E + start_offset(ctx, cols, a, team) if len(cols) else E
+
 def score_run(ctx: MatchContext, run) -> dict:
     trk, pts = ctx.trk, ctx.grid.points
     a, e = int(run.idx_start), int(run.idx_end)
@@ -737,7 +765,9 @@ def score_run(ctx: MatchContext, run) -> dict:
     att = np.array([k for k in st["att"] if k != j])
     dfn = st["dfn"]
     P, V, ball = st["pos"], st["vel"], st["ball"]
-    E = ctx.expected(dfn, "out", ball, trk.phase[e], P)
+    E_shape = ctx.expected(dfn, "out", ball, trk.phase[e], P)     # the team's shape, for the baseline below
+    # Where each defender would have been: his expected spot, carrying the offset he already had at the start
+    E = E_shape + start_offset(ctx, dfn, a, run.team_id)
 
     # Which defenders did the run drag?
     s = st["sign"]
@@ -768,12 +798,14 @@ def score_run(ctx: MatchContext, run) -> dict:
     rel_def = np.array([(P[k] - P0[k]) - shift_without(dfn, k) for k in dfn]) if len(dfn) else np.zeros((0, 2))
     cos = (rel_def @ rel_run) / (np.linalg.norm(rel_def, axis=1) * np.linalg.norm(rel_run) + 1e-9)
     moved = np.linalg.norm(rel_def, axis=1) >= DRAG_MIN_DISP          # moved differently from his own line
+    # Out of shape: far enough from where he would have been (carrying any offset he already had when the movement
+    # began, so a defender who was already out of position, or had swapped sides, isn't credited for it)...
     dev = np.linalg.norm(P[dfn] - E, axis=1)
-    # ...and got further out of position during the movement, not just ended out of it
+    # ...and further from his own spot than when the movement began (moving back toward it is not being pulled)
     st0 = frame_state(trk, a, run.team_id)
     E0 = ctx.expected(dfn, "out", st0["ball"], trk.phase[a], P0)
     dev0 = np.linalg.norm(P0[dfn] - E0, axis=1)
-    grew = np.nan_to_num(dev - dev0, nan=0.0) >= DEV_GROWTH_MIN
+    grew = np.nan_to_num(np.linalg.norm(P[dfn] - E_shape, axis=1) - dev0, nan=0.0) >= DEV_GROWTH_MIN
     out_of_shape = (dev >= DRAG_MIN_DEV) & ~np.isnan(E[:, 0]) & grew
     if run.kind == "carry":
         # A carrier *draws* defenders: they close him down rather than follow his path.
@@ -817,7 +849,7 @@ def score_run(ctx: MatchContext, run) -> dict:
     Dr, Dvr = Dxy.copy(), Dv.copy()
     Dr[dragged], Dvr[dragged] = E[dragged], 0.0
     pc_drag = pc_with(Dr, Dvr)
-    Da, Dva = np.where(np.isnan(E), Dxy, E), np.zeros_like(Dv)
+    Da, Dva = np.where(np.isnan(E_shape), Dxy, E_shape), np.zeros_like(Dv)
     pc_all = pc_with(Da, Dva)
     # Only count space teammates can actually reach: weight value by teammates' combined influence
     team_use = 1 - np.exp(-influence(P[att], V[att], ball, pts).sum(0))
@@ -1742,8 +1774,8 @@ def run_scene(ctx, run, i, with_created=False):
     pc = pitch_control(P[att], V[att], P[st["dfn"]], V[st["dfn"]], ball, g.points)
     drag_cols = [k for k in st["dfn"] if trk.player_ids[k] in set(run.dragged_ids)
                  and ctx.role.get(trk.player_ids[k]) != "GK"]
-    exp = ctx.expected(drag_cols, "out", ball, trk.phase[i], P) if drag_cols else np.zeros((0, 2))
     a, e = int(run.idx_start), int(run.idx_end)
+    exp = expected_from_start(ctx, drag_cols, i, run.team_id, a, st) if drag_cols else np.zeros((0, 2))
     trail = trk.pos[a:min(i, e) + 1, j] * st["sign"] if i >= a else np.zeros((0, 2))
     scene = dict(P=P, att=st["att"], dfn=st["dfn"], ball=ball, runner=P[j], pc=pc, trail=trail,
                  drag_now=P[drag_cols] if drag_cols else np.zeros((0, 2)), drag_exp=exp)
@@ -2214,6 +2246,9 @@ def team_scene(ctx, tp, i, with_created=True):
             if who is not None:
                 pulled_by[d] = who
     exp = ctx.expected(drag_cols, "out", ball, trk.phase[i], P) if drag_cols else np.zeros((0, 2))
+    # ...carrying each one's offset from when the first movement that pulled him began (see start_offset)
+    for n, k in enumerate(drag_cols):
+        exp[n] += start_offset(ctx, [k], since[int(trk.player_ids[k])], team)[0]
     others = np.array([k for k in st["att"] if int(trk.player_ids[k]) not in movers])
     pc = pitch_control(P[others], V[others], P[st["dfn"]], V[st["dfn"]], ball, g.points) if len(others) \
         else np.zeros(len(g.points))

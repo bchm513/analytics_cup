@@ -365,7 +365,8 @@ def precompute_play(idx):
             sc = ov["scenes"].get(i) or core.run_scene(c, run, i, with_created=True)
             live = a_live <= i and (cut is None or i <= cut)
             players, st = players_at(c, i, team)
-            exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
+            # ghosts = where each defender would have been, carrying his offset from the movement's start
+            exp = core.expected_from_start(c, st["dfn"], i, team, a, st)
             f = dict(i=i, clock=core.match_clock(trk, i), clockf=clock_ff(trk, i), stage=stage_text(i, a, e, cut, peak),
                      poss_ok=bool(core.possession_check(st)),
                      players=players, ball=r2(st["ball"]), runner=r2(sc["runner"]),
@@ -624,7 +625,7 @@ def precompute_teamplay(mid, k):
         sc = scenes[i]
         live = i_start <= i <= i_end
         players, st = players_at(c, i, team)
-        exp = c.expected(st["dfn"], "out", st["ball"], trk.phase[i], st["pos"])
+        exp = core.expected_from_start(c, st["dfn"], i, team, i_start, st)
         stage = ("Before the play" if i < i_start else ("During the play" if i <= i_end
                  else "After the play: shown for context, nothing is computed"))
         if live and i < peak:
@@ -859,7 +860,9 @@ SkillCorner's xThreat) and by whether a teammate can reach it. Unit: xThreat-wei
 smaller matters (0.2 is a lot, 0.01 a little); it is not a probability. Lists show the part in the opponent's half.
 
 **Where a defender would have been.** A model of each defender's usual spot relative to his team, given the ball's
-position and phase of play, learned from the other matches. Being pulled is not a mistake: he may be doing his job.
+position and phase of play, learned from the other matches, keeping any offset he already had when the movement
+began: a defender who was already out of position (or had swapped sides) isn't credited as pulled for it. Being
+pulled is not a mistake: he may be doing his job.
 
 **Pulled.** A defender moving away from that spot, further over time, while nobody covers it, in response to a
 movement that stands out from his team's own shift (and gets ahead of it, so running with the play doesn't count). Keepers never count, and there is no space behind the keeper. The
@@ -1054,8 +1057,13 @@ app.layout = html.Div(className="shell", children=[
                 html.P("Watch the play first (the model is hidden). Answer the blind questions, then reveal the "
                        "model and answer the rest. Blind answers lock once you reveal.", className="hint"),
                 html.Div(id="review-qs-blind", className="review-qs"),
+                html.Button("Good play: fill the blind answers", id="review-good-blind", className="review-good",
+                            title="Yes · Yes · Yes · No (real movement, pulled a defender, opened space, no data issue)"),
                 html.Button("Reveal the model", id="review-reveal", className="primary review-reveal"),
                 html.Div(id="review-qs-revealed", className="review-qs"),
+                html.Button("Good play: fill the after-model answers", id="review-good-after", className="review-good",
+                            title="Yes · No · Yes · Yes · Yes (pulls right, none missed, space right, suggestion "
+                                  "sensible, contested call right)"),
                 dcc.Textarea(id="review-notes", placeholder="Notes (good examples for the video, odd cases…)",
                              className="review-notes"),
                 html.Div(className="review-nav", children=[html.Button("← Previous", id="review-prev2"),
@@ -1362,6 +1370,30 @@ def review_panel(cur, blind, _qv):
             head = [html.Div(head), dcc.Markdown(review.model_call(C.loc[cur["case_id"]]), className="review-call")]
     notes = str(row.get("notes", "")) if len(row) else ""
     return head, block("blind", not blind), block("revealed", blind), notes, not blind, editor
+
+
+# One-click answers for a good play (Ben's defaults). Only questions in the checklist are filled; anything else
+# already answered is left as it is. Filling the radios triggers review_save, so the answers are saved at once.
+GOOD_BLIND = {"movement_real": "y", "defender_pulled": "y", "space_opened": "y", "data_issue": "n"}
+GOOD_AFTER = {"dragged_correct": "y", "missed_defender": "n", "space_correct": "y", "suggestion_sensible": "y",
+              "contested_correct": "y"}
+
+
+@app.callback(Output({"type": "rq", "q": ALL}, "value", allow_duplicate=True),
+              Input("review-good-blind", "n_clicks"), Input("review-good-after", "n_clicks"),
+              State({"type": "rq", "q": ALL}, "id"), State({"type": "rq", "q": ALL}, "value"),
+              State("review-case", "data"), prevent_initial_call=True)
+def review_good(_b, _a, ids, values, cur):
+    if not cur or not ids:
+        return no_update
+    preset = GOOD_BLIND if dash_ctx.triggered_id == "review-good-blind" else GOOD_AFTER
+    return [preset.get(i["q"], v) for i, v in zip(ids, values)]
+
+
+@app.callback(Output("review-good-blind", "disabled"), Output("review-good-after", "disabled"),
+              Input("blind", "data"), Input("review-case", "data"))
+def review_good_enabled(blind, cur):       # blind answers lock at the reveal; after-model answers need the reveal
+    return (not cur) or (not blind), (not cur) or bool(blind)
 
 
 @app.callback(Output("review-saved", "children"), Input({"type": "rq", "q": ALL}, "value"),

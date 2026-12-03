@@ -526,6 +526,8 @@ current drawing style.
   space it credits), so an empty pitch isn't mistaken for a missing drawing.
 - **Answers save as you click** (notes when you click away from the box). ✓ marks a case with every question answered,
   ½ one with the blind questions answered.
+- **Good-play buttons** fill a good play's answers in one click: Yes · Yes · Yes · No before the reveal, Yes · No ·
+  Yes · Yes · Yes after it. Change any single answer afterward as usual.
 - **Edit the checklist** to add a question (blind or after the reveal) or delete one. The checklist is shared by every
   set (`questions.json`); deleting hides a question but keeps answers already given.
 - **Results so far** tallies yes-rates with 95% intervals ("unsure" left out) and, for the blind questions with a
@@ -715,6 +717,41 @@ Themes from the notes:
 On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
+
+**Set 6 (already out of position).** 31 cases on v9; 17 had no note (good examples, by Ben's rule that a case
+without a note is good). The main theme, in 7 cases (R01, R04, R08, R15, R17, R20, R31): the defender was already
+where he ended up *before* the movement began, so the movement didn't pull him there.
+
+| Theme | Cases | Change |
+|---|---|---|
+| Already out of position before the draw | R01, R15, R17, R31 | `EXPECTED_FROM_START`: offset carried from the start (below) |
+| Two center backs swapped sides | R20 | same rule: the swap is already in the offset at the start |
+| Winger playing the other wing | R04, R08 | `match_roles` (set 5) for whole-match swaps; the offset rule for spells |
+| Runner too far, better space elsewhere, wrong runner | R12, R27, R29, R30 | not changed yet (one-offs) |
+| Short window | R13 | not changed (one case) |
+| Tracking | R19 ball jumps, R26 ghost player | data |
+
+**Where he would have been, from the start of the movement (`EXPECTED_FROM_START`, on).** The counterfactual used
+to be the defender's expected spot. Now it is his expected spot *plus the offset he already had when the movement
+began* (`start_offset`, capped at `OFFSET_CARRY_MAX_M` = 20 m, wide enough for a center-back swap): if he was 6 m
+off his spot before anything happened, the movement is only credited with what it added. A defender still has to end
+further from his own spot than he started (`DEV_GROWTH_MIN`), so moving back toward it never counts as being pulled.
+This is used everywhere the counterfactual is: scoring (who was pulled, and the space with him back), `run_scene`,
+team plays (offset from when the first movement that pulled him began), the pulled-defender circles and the ghost
+spots in the dashboard. The team-shape baseline (*conceded*) still uses the plain expected spots. A Hungarian
+reassignment of spots within a unit (CB pair) was considered for swaps, but the offset already covers any swap that
+happened before the movement, so it wasn't added. Set `EXPECTED_FROM_START = False` for the v9 behavior.
+
+On 600 sampled movements from the two test matches: credits barely move (7.0% → 6.7%: 2 lost, none gained), but
+the space credited when a pull stays is about halved (median ratio 0.44), and 4 of 12 cases that would reach the
+review pool drop out (2 others come in). That fits the notes: the pull was usually real, the space it was credited
+with was not all its own. It changes scoring, so it takes effect at the final rescore (v10); the dashboard's circles
+and ghosts use it straight away, but the saved space numbers and contours stay v9 until then.
+
+**Good-play buttons (review tab).** *Good play: fill the blind answers* sets Yes · Yes · Yes · No (real movement,
+pulled, opened space, no data issue); *Good play: fill the after-model answers* sets Yes · No · Yes · Yes · Yes
+(pulls right, none missed, space right, suggestion sensible, contested call right). Each is live only at its stage
+(blind answers lock at the reveal), fills only questions in the checklist, and saves at once like a click.
 
 **Set 5 (v10 suggestions).** 30 cases on v9: real 100%, pulled 100%, marked defenders 100%, missed 7%, contours 100%,
 suggestion 100%, contested call 95%. The "unsure" answers carry the theme: 14 of 30 unsure on *opened usable space*
