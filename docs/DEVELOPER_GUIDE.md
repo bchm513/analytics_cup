@@ -31,6 +31,7 @@ analytics-cup-football/
 │   ├── run_all.py             runs everything in order (--quick: the two pose matches in ~15 min)
 │   ├── extract_core.py        regenerates src/spacecreation/core.py from the notebook
 │   ├── count_examples.py      counts movements and team plays, and sizes the final blind review
+│   ├── fit_pass_model.py      fits the pass-success model (data/outputs/pass_model.pkl) and its report
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -543,10 +544,42 @@ suggestion arrow: the attacking team's color when the best pass into it is open,
 contested (never below 35% team color, so it stays readable). *Space created* uses the same color, fainter. The main
 star is slightly smaller than before; pocket stars smaller still.
 
-**Contested.** A suggestion is contested when the chance a defender cuts the pass lane (all defenders combined, with
-the passer's turn) is over `LANE_CONTEST_P` (0.35 from review set 3; was 0.45), or the receiver arrives more than
-`SPOT_MARGIN_S` (1.5 s, turn included) after the nearest defender. On the test matches that makes about 56% of
-suggestions contested (47% at 0.45); the lane check decides almost every call.
+**Pass success and contested (v10, from review set 5).** How easy a pass is was the most consistent note across the
+reviews. The hand-made rule behind it (lane risk × spot risk) ranked real passes reasonably (AUC 0.83 on all 20
+matches; it looked far worse on the two test matches, whose tracking is only a sample) but its percentages were off
+(Brier 0.135). It is replaced by a **pass-success model**
+(`scripts/fit_pass_model.py`):
+
+- *Training data:* SkillCorner's Dynamic Events list every passing option a player on the ball had, each with
+  SkillCorner's `xpass_completion`. That includes the passes not played, which is what a suggestion needs.
+- *Features:* the same ones `core.pass_risk` measures for any spot (`PASS_FEATURES`): pass length; how far ahead of
+  the nearest defender the ball stays along its path; the receiver's margin at the spot; defenders in, near and close
+  to the line of the pass; defenders near the spot and the ball; the passer's and receiver's turns; how far forward
+  and across the pass goes; the receiver's speed.
+- *Model:* gradient-boosted trees, monotone where football says so (longer passes and nearer defenders never make
+  it easier). Trained on SkillCorner's estimates rather than raw outcomes because it ranked real passes better on
+  held-out matches (test matches: AUC 0.71 vs 0.62).
+- *Calibration:* SkillCorner's estimates run a little high on hard passes (predicted 59%, completed 48%), so the
+  trees' output is mapped onto real outcomes with isotonic regression, cross-fitted by match.
+- *Result on all 20 matches* (48,274 options, 16,054 real passes, each predicted by a model that never saw its match):
+  AUC 0.867 and Brier 0.100 before calibration, against SkillCorner's own xpass at 0.896 / 0.084 and the old rule at
+  0.827 / 0.135. At the 70% threshold, 19% of real passes fall below it and half of those were completed.
+- *Checks:* `data/outputs/pass_model_report.md` (AUC and calibration on real passes from matches the model never
+  saw, next to SkillCorner's own xpass and the old rule) and `figures/pass_model/calibration.png`.
+- *Use:* `loader.init` loads `data/outputs/pass_model.pkl`; without it the old rule is the stand-in.
+  - A suggestion is contested below `PASS_OPEN_P` (70%).
+  - Color fades from the team's color at 90% to gray at 45% or less; space contours fade to 30% strength at a 50%
+    chance or less.
+  - The spot: among the `PASS_CANDIDATES` best cells in a teammate's area, the one with the most space × chance of
+    success (`W_PASS`), for the `PASS_AWARE_TOP` teammates with the most to gain; teammates are ranked the same way.
+    This is what R17 asked for: the passer's view, not only the runner's.
+- On the test matches, 71% of suggestions came out contested at 75%, so the threshold is 70%.
+
+**Lead passes.** When the top runner has a free run toward goal from his spot of at least `LEAD_MIN_CLEAR_M` (10 m),
+getting to every point on it `LEAD_MARGIN_S` (1 s) before any defender, and the pass there still has at least a
+`LEAD_MIN_P` chance, the star moves up to `LEAD_MAX_M` (15 m) ahead toward goal (one step short of where the free run
+ends) and its details say "Lead pass". The spot may go beyond the opened space; the run starts in it. About 1 in 35
+suggestions on the test matches (R16, R20 yes; R21 too little room).
 *Who controls the pitch* is a soft spray in each team's color: five strokes from wide and very faint to narrow and
 stronger, so it fades toward its edges, rather than a thin line.
 
@@ -573,10 +606,10 @@ Plays show at least `MIN_VIEW_S` (5 s) and at least `PASS_AFTER_S` (2 s) after t
 gives the match clock with frames (period, mm:ss:ff at 10 frames a second). The play's title is in the attacking
 team's color.
 
-**Viewing window** (v10, from review set 4: plays used to run on well past the action). A movement is shown from
-`GIF_PRE_S` (1 s) before it starts to `GIF_POST_S` (1 s) after it, or its peak, ends; a team play from
+**Viewing window** (v10, from review sets 4 and 5: plays used to run on well past the action). A movement is shown
+from `GIF_PRE_S` (1 s) before it starts to `GIF_POST_S` (0.5 s) after it, or its peak, ends; a team play from
 `TEAMPLAY_LEAD_S` before to `TEAMPLAY_BUFFER_S` after. The team's next pass is added, with `PASS_AFTER_S` (2 s)
-after it, only when it comes within `PASS_SHOW_S` (3 s) of the end; a later pass is a new situation. Anything
+after it, only when it comes within `PASS_SHOW_S` (2 s) of the end; a later pass is a new situation. Anything
 shorter than `MIN_VIEW_S` (5 s) gets context, `PAD_BEFORE_SHARE` (two thirds) of it before the movement. Viewing
 only: no rescore. (The *window ends* tick was removed.)
 
@@ -682,6 +715,23 @@ Themes from the notes:
 On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
+
+**Set 5 (v10 suggestions).** 30 cases on v9: real 100%, pulled 100%, marked defenders 100%, missed 7%, contours 100%,
+suggestion 100%, contested call 95%. The "unsure" answers carry the theme: 14 of 30 unsure on *opened usable space*
+and 9 on the contested call, mostly "a harder pass than suggested" or "not much realistic space". Pooled sets 1–5
+(150 cases): real 98%, marked defenders 96%, missed 11%, contours 95%, suggestion 95%, contested call 91%.
+
+| Theme | Cases | Change |
+|---|---|---|
+| Passes harder than shown, little realistic space | R07, R13, R14, R18, R22, R26, R27 | pass-success model: contested, colors, contour fading |
+| Easiest spot for the passer | R17 (arrow to the side of goal), R28 (between two pockets) | spot and runner chosen with the pass's chance of success |
+| Play it ahead of the runner | R16, R20 (yes), R21 (too little room) | lead passes, 10 m free run toward goal |
+| Listed side vs where he played | R17 (a right back playing left) | `match_roles`: sides swapped when a player clearly played the other side |
+| Too much at the end | R21, R22 | `GIF_POST_S` 0.5 s, `PASS_SHOW_S` 2 s |
+| Not changed | R01 runner off the pitch, R05 defender drawn to the ball (missed), R09 already in position, R19 and R29 tracking or tagging, R30 (see below) | data or one-offs |
+
+`match_roles` and the pass model change what scoring would save (expected positions for a swapped player, the saved
+suggestions), so they take full effect at the final rescore (v10); the dashboard uses both straight away.
 
 **Set 4 (v9 → v10).** v9 held up (see above). What the notes changed:
 

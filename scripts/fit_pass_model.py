@@ -1,0 +1,231 @@
+"""Fit the pass-success model the dashboard uses to judge how easy a suggested pass is.
+
+SkillCorner's Dynamic Events list every passing option a player on the ball had, each with SkillCorner's own
+xpass_completion (their estimate that a pass to that teammate would work). That covers the passes NOT played as well
+as the ones that were, which is what a suggestion needs. This script measures the same tracking features the
+dashboard computes for any spot (core.pass_risk: pass length, how close defenders get to its path and to the spot,
+the passer's and receiver's turns, ...) at every listed option, and fits a model from those features to SkillCorner's
+xpass. Because it only needs the features, it can then score any spot on the pitch, not just the options SkillCorner
+listed.
+
+It is checked against what actually happened: for every real pass, the model (trained on the OTHER matches) predicts
+its chance of success, compared with whether it was completed, alongside SkillCorner's own xpass for the same pass
+and the earlier hand-made stand-in.
+
+    python scripts/fit_pass_model.py              # all matches; a few minutes
+    python scripts/fit_pass_model.py --quick      # the two quick matches (a check, not a model to keep)
+    python scripts/fit_pass_model.py --per-match 800
+
+Writes data/outputs/pass_model.pkl (loaded automatically by the dashboard and notebooks), pass_model_report.md and
+figures/pass_model/calibration.png. Viewing and suggestions only: nothing is rescored.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import pickle
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 1))   # quiets a harmless Windows warning
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from spacecreation import loader  # noqa: E402
+
+# monotone where football says so: longer passes, defenders nearer the path or the spot, more turning -> harder
+MONO = {"pass_m": -1, "lane_margin": 1, "spot_margin": 1, "lane_defenders": -1, "passer_turn_deg": -1,
+        "turn_deg": -1, "near_def_spot": 1, "near_def_ball": 0, "forward": 0, "lateral": 0, "spot_x": 0,
+        "line_dist": 1, "def_near_spot": -1, "def_near_line": -1, "recv_speed": 0}
+
+
+def col_of(trk, pid):
+    k = np.flatnonzero(trk.player_ids == pid)
+    return int(k[0]) if len(k) else None
+
+
+def features_at(core, trk, i, team_id, receiver, passer):
+    """core.pass_risk's features for a pass from `passer` to where `receiver` is at frame index i (None if missing)."""
+    st = core.frame_state(trk, i, int(team_id))
+    P, V, ball = st["pos"], st["vel"], st["ball"]
+    r, p = col_of(trk, receiver), col_of(trk, passer)
+    if r is None or np.isnan(P[r]).any() or np.isnan(ball).any():
+        return None
+    p = p if p is not None and not np.isnan(P[p]).any() else None
+    return core.pass_risk(P, V, st["dfn"], ball, r, P[r], p)
+
+
+def collect(core, per_match, seed=0):
+    rng = np.random.default_rng(seed)
+    cache = loader.ContextCache(size=1)
+    opts, passes = [], []
+    for n, m in enumerate(core.match_ids, 1):
+        t0 = time.time()
+        ctx = cache.get(int(m))
+        trk = ctx.trk
+        ev = core.load_events(int(m))
+        po = ev[(ev.event_type == "passing_option") & ev.xpass_completion.notna() & ev.player_in_possession_id.notna()]
+        if per_match and len(po) > per_match:
+            po = po.loc[rng.choice(po.index, per_match, replace=False)]
+        for r in po.itertuples():
+            i = trk.idx(int(r.frame_start))
+            if i < 0:
+                continue
+            rk = features_at(core, trk, i, r.team_id, int(r.player_id), int(r.player_in_possession_id))
+            if rk is None:
+                continue
+            opts.append(dict(rk["features"], match_id=int(m), y=float(r.xpass_completion), stand_in=rk["p_success"],
+                             targeted=bool(r.targeted), poss=str(r.associated_player_possession_event_id),
+                             receiver=int(r.player_id)))
+        P = core.PASSES[core.PASSES.match_id == m]
+        for r in P.itertuples():
+            if pd.isna(r.target_id) or pd.isna(r.frame_pass):
+                continue
+            i = trk.idx(int(r.frame_pass))
+            if i < 0:
+                continue
+            rk = features_at(core, trk, i, r.team_id, int(r.target_id), int(r.player_id))
+            if rk is None:
+                continue
+            passes.append(dict(rk["features"], match_id=int(m), completed=bool(r.completed), stand_in=rk["p_success"],
+                               poss=str(r.event_id), receiver=int(r.target_id)))
+        print(f"  {n}/{len(core.match_ids)} match {m}: {len(po)} options, {len(P)} passes ({time.time() - t0:.0f}s)",
+              flush=True)
+    return pd.DataFrame(opts), pd.DataFrame(passes)
+
+
+def make_model(features):
+    from sklearn.ensemble import HistGradientBoostingRegressor
+    return HistGradientBoostingRegressor(max_iter=300, learning_rate=0.05, max_leaf_nodes=31, min_samples_leaf=40,
+                                         l2_regularization=1.0, monotonic_cst=[MONO.get(f, 0) for f in features],
+                                         random_state=0)
+
+
+def auc(y, p):
+    from sklearn.metrics import roc_auc_score
+    y, p = np.asarray(y, bool), np.asarray(p, float)
+    ok = ~np.isnan(p)
+    return float(roc_auc_score(y[ok], p[ok])) if ok.sum() > 10 and 0 < y[ok].mean() < 1 else float("nan")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--quick", action="store_true", help="the two quick matches only")
+    ap.add_argument("--per-match", type=int, default=0, help="at most this many passing options per match (0 = all)")
+    a = ap.parse_args()
+
+    if a.quick:
+        os.environ["SPACECREATION_QUICK"] = "1"
+    core = loader.init(ROOT, verbose=False)
+    core.PASS_MODEL = None                       # features only; the stand-in is reported for comparison
+    F = core.PASS_FEATURES
+    print(f"Collecting features from {len(core.match_ids)} matches...")
+    O, PS = collect(core, a.per_match)
+    print(f"{len(O):,} passing options, {len(PS):,} real passes")
+
+    # ---- leave-matches-out: every prediction comes from a model that never saw that match
+    from sklearn.model_selection import GroupKFold
+    groups = O.match_id.to_numpy()
+    k = min(5, len(np.unique(groups)))
+    O["pred"] = np.nan
+    PS["pred"] = np.nan
+    for tr, te in GroupKFold(n_splits=k).split(O, groups=groups):
+        mdl = make_model(F).fit(O.iloc[tr][F], O.iloc[tr].y.clip(0, 1))
+        O.loc[O.index[te], "pred"] = mdl.predict(O.iloc[te][F])
+        test_matches = set(O.iloc[te].match_id)
+        sel = PS.match_id.isin(test_matches)
+        if sel.any():
+            PS.loc[sel, "pred"] = mdl.predict(PS.loc[sel, F])
+    O["pred"] = O.pred.clip(0.01, 0.99)
+    PS["pred"] = PS.pred.clip(0.01, 0.99)
+
+    # SkillCorner's own xpass for each real pass (the targeted option for that receiver in that possession)
+    sk = O[O.targeted].drop_duplicates(["poss", "receiver"]).set_index(["poss", "receiver"]).y
+    PS["skillcorner"] = [sk.get((p, r), np.nan) for p, r in zip(PS.poss, PS.receiver)]
+
+    # ---- calibrate to real outcomes: SkillCorner's estimates run a little high on hard passes, so the trees' output is
+    # mapped onto what actually happened (isotonic: keeps the order, fixes the scale). Cross-fitted by match, so the
+    # calibrated numbers below are also out of sample.
+    from sklearn.isotonic import IsotonicRegression
+
+    def calibrator():
+        return IsotonicRegression(y_min=0.01, y_max=0.99, out_of_bounds="clip")
+
+    PS["pred_raw"] = PS.pred
+    PS["pred"] = np.nan
+    pm = PS.match_id.to_numpy()
+    for tr, te in GroupKFold(n_splits=min(5, len(np.unique(pm)))).split(PS, groups=pm):
+        cal_k = calibrator().fit(PS.pred_raw.iloc[tr], PS.completed.iloc[tr].astype(float))
+        PS.loc[PS.index[te], "pred"] = cal_k.predict(PS.pred_raw.iloc[te])
+
+    mae = float((O.pred - O.y).abs().mean())
+    r2 = float(1 - ((O.pred - O.y) ** 2).sum() / ((O.y - O.y.mean()) ** 2).sum())
+    rows = [("This model, calibrated (held-out matches)", auc(PS.completed, PS.pred),
+             float(((PS.pred - PS.completed) ** 2).mean())),
+            ("This model before calibration", auc(PS.completed, PS.pred_raw),
+             float(((PS.pred_raw - PS.completed) ** 2).mean())),
+            ("SkillCorner xpass (same passes)", auc(PS.completed, PS.skillcorner),
+             float(((PS.skillcorner - PS.completed) ** 2).mean())),
+            ("Earlier stand-in (lane x spot)", auc(PS.completed, PS.stand_in),
+             float(((PS.stand_in - PS.completed) ** 2).mean()))]
+    bins = pd.cut(PS.pred, [0, 0.5, 0.65, 0.75, 0.85, 0.95, 1.0])
+    cal = PS.groupby(bins, observed=True).agg(passes=("completed", "size"), predicted=("pred", "mean"),
+                                              completed=("completed", "mean"))
+    thr = pd.DataFrame([dict(threshold=t, share_below=float((PS.pred < t).mean()),
+                             completed_below=float(PS.completed[PS.pred < t].mean()) if (PS.pred < t).any() else np.nan,
+                             completed_above=float(PS.completed[PS.pred >= t].mean()) if (PS.pred >= t).any() else np.nan)
+                        for t in (0.6, 0.65, 0.7, 0.75, 0.8, 0.85)])
+
+    # ---- the model to keep: all matches
+    model = make_model(F).fit(O[F], O.y.clip(0, 1))
+    final_cal = calibrator().fit(PS.pred_raw, PS.completed.astype(float))
+    out = core.OUT_DIR
+    out.mkdir(parents=True, exist_ok=True)
+    meta = dict(model=model, calibrator=final_cal, features=F, matches=len(core.match_ids), options=len(O), passes=len(PS),
+                quick=a.quick, auc=rows[0][1], mae_vs_skillcorner=mae, fitted=time.strftime("%Y-%m-%d %H:%M"))
+    with open(out / "pass_model.pkl", "wb") as fh:
+        pickle.dump(meta, fh)
+
+    md = [f"# Pass-success model ({meta['fitted']})", "",
+          f"Fitted to SkillCorner's xpass_completion on {len(O):,} passing options from {len(core.match_ids)} matches "
+          f"(gradient-boosted trees, monotone in pass length, path and spot margins and turning), then calibrated to "
+          f"real outcomes. Checked on {len(PS):,} real passes, each predicted by a model (and calibration) that never "
+          f"saw its match.", "",
+          f"Agreement with SkillCorner's xpass on held-out matches: mean absolute difference {mae:.3f}, R² {r2:.2f}.", "",
+          "| On real passes | AUC (completed or not) | Brier score (lower is better) |", "|---|---|---|"]
+    md += [f"| {n} | {v:.3f} | {b:.3f} |" for n, v, b in rows]
+    md += ["", "Calibration on real passes (held-out):", "", "| predicted | passes | mean predicted | completed |",
+           "|---|---|---|---|"]
+    md += [f"| {i} | {int(r.passes)} | {r.predicted:.2f} | {r.completed:.2f} |" for i, r in cal.iterrows()]
+    md += ["", "Choosing `PASS_OPEN_P` (suggestions below it are contested):", "",
+           "| threshold | real passes below | completed below | completed above |", "|---|---|---|---|"]
+    md += [f"| {r.threshold:.2f} | {r.share_below:.0%} | {r.completed_below:.0%} | {r.completed_above:.0%} |"
+           for r in thr.itertuples()]
+    (out / "pass_model_report.md").write_text("\n".join(md) + "\n")
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(5, 5))
+        ax.plot([0, 1], [0, 1], color="#bbb", lw=1)
+        ax.plot(cal.predicted, cal.completed, marker="o", color="#1f7a6a", label="this model")
+        ax.set_xlabel("predicted chance of success")
+        ax.set_ylabel("share of real passes completed")
+        ax.set_title("Pass-success model, held-out matches")
+        fd = core.FIG_DIR / "pass_model"
+        fd.mkdir(parents=True, exist_ok=True)
+        fig.savefig(fd / "calibration.png", dpi=150, bbox_inches="tight")
+    except Exception as e:                                   # the figure is a nice-to-have
+        print("calibration figure skipped:", e)
+
+    print("\n".join(md))
+    print(f"\nSaved {out / 'pass_model.pkl'} (restart the dashboard to use it).")
+
+
+if __name__ == "__main__":
+    main()

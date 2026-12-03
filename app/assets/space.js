@@ -6,8 +6,18 @@ const CONTESTED = "#7c8a83";   // suggestion into contested space
 // How open a suggested pass is, 0-100: the lower of "not cut out on the way" and "not beaten to the spot"
 function openScore(b) {
   const r = (b && b.risk) || {};
+  // with the pass-success model: 45% chance or less reads as fully contested, 90% or more as fully open
+  if (r.p_success !== undefined && r.p_success !== null) return Math.max(0, Math.min(1, (r.p_success - 0.45) / 0.45));
   if (r.lane === undefined || r.spot === undefined) return b && b.contested ? 0.3 : 0.8;
   return Math.max(0, Math.min(1, Math.min(1 - r.lane, 1 - r.spot)));
+}
+
+// Contours fade when the best pass into the space is unlikely to work: 30% strength at a 50% chance or less, full
+// strength from 80% (review set 5).
+function passFade(b) {
+  const p = b && b.risk ? b.risk.p_success : undefined;
+  if (p === undefined || p === null) return 1;
+  return Math.max(0.3, Math.min(1, 0.3 + 0.7 * (p - 0.5) / 0.3));
 }
 
 // Gray (contested) to the attacking team's color (open). Flat below 25 and above 75, the change in between.
@@ -238,11 +248,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         // space is open, fading toward gray as it gets contested (same scale as the arrow)
         const top = (f.bens || [])[0];
         const uCol = rgbOf(top ? suggestColor(top, TC.att) : TC.att);
+        const Au = A * passFade(top);                       // fainter when the pass into the space is unlikely
         if (data.has_usable) {
-          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * A, F, 1));
-          if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], A, F, 2, 0.75, 1.45));
+          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * Au, F, 1));
+          if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], Au, F, 2, 0.75, 1.45));
         } else if (f.created) {
-          traces.push(contour(f.created, g, uCol, [0.08, 0.14], A, F, 1.8));
+          traces.push(contour(f.created, g, uCol, [0.08, 0.14], Au, F, 1.8));
         }
       }
       if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
@@ -490,12 +501,19 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const pct = v => (v === undefined || v === null) ? "–" : `${Math.round(v * 100)}%`;
       const head = b.other ? `**${b.name}**: best runner into another pocket of opened space (${pct(b.pocket)} of it)`
                            : `**${b.name}**: best spot for the teammate who gains most (${pct(b.share)} of the usable space)`;
-      const verdict = b.contested
+      const model = r.p_success !== undefined && r.model;
+      const verdict = model
+        ? (b.contested ? `**Contested**: a pass like this works about ${pct(r.p_success)} of the time.`
+                       : `**Open**: a pass like this works about ${pct(r.p_success)} of the time.`)
+        : b.contested
         ? "**Contested**: " + (r.lane_cut ? "a defender can reach the pass's path before the ball. " : "") +
           (r.spot_beaten ? "A defender gets to the spot well before the receiver can take the ball there." : "")
         : "**Open**: the ball gets through and the receiver isn't beaten to the spot by much.";
+      const lead = r.lead ? [`- **Lead pass**: played ${r.lead_m} m ahead toward goal for him to run onto ` +
+                             `(${r.clear_m} m of free run, a second clear of every defender)`] : [];
       const m = v => (v === undefined || v === null || Math.abs(v) > 50) ? "–" : `${v > 0 ? "+" : ""}${v} s`;
-      return [head, "",
+      return [head, "", ...lead,
+        ...(model ? [`- Chance the pass works: ${pct(r.p_success)} (pass-success model)`] : []),
         `- Pass from the ball: ${r.pass_m ?? "–"} m, arriving in ${r.t_ball ?? "–"} s` +
           (r.passer_turn_deg > 45 ? ` (the passer has to turn ${r.passer_turn_deg}° to play it)` : ""),
         `- ${b.name} gets there in ${r.t_run ?? "–"} s` + (r.turn_deg ? ` (turning ${r.turn_deg}° from his run)` : ""),
@@ -504,7 +522,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           `ball ahead of the nearest by ${m(r.lane_margin)} (chance it's cut out ${pct(r.lane)})`,
         `- Spot: receiver vs quickest defender ${m(r.spot_margin)} (chance he's beaten there ${pct(r.spot)})`,
         `- Gets there before every defender: ${pct(b.first)}`,
-        `- How open (the lower of not cut out and not beaten to the spot): ${Math.round(openScore(b) * 100)}/100`,
+        ...(model ? [] : [`- How open (the lower of not cut out and not beaten to the spot): ${Math.round(openScore(b) * 100)}/100`]),
         "", verdict].join("\n");
     }
   }

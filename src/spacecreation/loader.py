@@ -196,6 +196,35 @@ def play_flags(runs: pd.DataFrame) -> pd.DataFrame:
     return runs
 
 
+PASS_MODEL_FILE = "pass_model.pkl"
+
+
+class CalibratedPassModel:
+    """The fitted trees followed by their calibration to real pass outcomes (both from scripts/fit_pass_model.py)."""
+
+    def __init__(self, model, calibrator=None):
+        self.model, self.calibrator = model, calibrator
+
+    def predict(self, X):
+        p = self.model.predict(X)
+        return self.calibrator.predict(p) if self.calibrator is not None else p
+
+
+def load_pass_model(root: Path, out: Path):
+    """The pass-success model from scripts/fit_pass_model.py (data/outputs/pass_model.pkl, also used in quick mode),
+    or None, in which case core.pass_success uses its stand-in."""
+    import pickle
+    for f in (Path(root) / "data" / "outputs" / PASS_MODEL_FILE, Path(out) / PASS_MODEL_FILE):
+        if f.exists():
+            try:
+                with open(f, "rb") as fh:
+                    m = pickle.load(fh)
+                return CalibratedPassModel(m["model"], m.get("calibrator"))
+            except Exception as e:                          # an unreadable file: say so and carry on without it
+                print(f"Couldn't load {f} ({e}); using the stand-in pass model.")
+    return None
+
+
 def check_version(out: Path):
     """Warn when core.py is older than the saved results: 01_pipeline.ipynb was rerun with new settings but
     scripts/extract_core.py wasn't, so anything reading core (dashboard, the other notebooks) has stale settings."""
@@ -224,6 +253,7 @@ def init(root, match_ids=None, verbose=True):
     core.CACHE_DIR = work / "cache"
     core.OUT_DIR = work / "outputs"
     core.FIG_DIR = root / "figures" / "quick" if quick else root / "figures"
+    core.PASS_MODEL = load_pass_model(root, core.OUT_DIR)
     if quick and not match_ids:
         match_ids = core.QUICK_MATCHES
     if not (core.DATA_DIR / "matches").is_dir():

@@ -1122,10 +1122,37 @@ def load_match(mid):
     add_context(trk, meta, phases_all[mid])
     return trk, meta
 
+ROLE_SIDE_MIN_M = 6.0
+
+def match_roles(trk: Tracking, meta: MatchMeta) -> dict:
+    """Each player's role for this match: SkillCorner's lineup role, with left and right swapped (LB -> RB, ...)
+    when his median position, relative to his team's center and attacking direction, is clearly on the other side."""
+    role = dict(zip(meta.players.player_id, meta.players.role))
+    idx = np.arange(0, len(trk.frames), 25)
+    for j, pid in enumerate(trk.player_ids):
+        r = str(role.get(pid, ""))
+        if len(r) < 2 or r[0] not in "LR" or not r[1].isupper():
+            continue
+        team = trk.team_ids[j]
+        ys = []
+        for i in idx:
+            if np.isnan(trk.pos[i, j, 0]):
+                continue
+            mates = (trk.team_ids == team) & ~np.isnan(trk.pos[i, :, 0])
+            s = trk.direction.get((int(team), int(trk.period[i])), 1)
+            ys.append((trk.pos[i, j, 1] - np.nanmean(trk.pos[i, mates, 1])) * s)
+        if len(ys) < 20:
+            continue
+        med = float(np.median(ys))
+        on_left = med > 0                          # attacking frame: the attacker's left is +y
+        if (r[0] == "L" and med < -ROLE_SIDE_MIN_M) or (r[0] == "R" and med > ROLE_SIDE_MIN_M):
+            role[pid] = ("R" if on_left is False else "L") + r[1:]
+    return role
+
 def process_match(mid: int) -> dict:
     trk, meta = load_match(mid)
     grid = Grid(meta.pitch_length, meta.pitch_width)
-    ctx = MatchContext(trk, meta, grid, value_surface(grid.points), ep, dict(zip(meta.players.player_id, meta.players.role)),
+    ctx = MatchContext(trk, meta, grid, value_surface(grid.points), ep, match_roles(trk, meta),
                        exclude=mid if CF_LEAVE_ONE_OUT else None,
                        coarse=Grid(105.0, 68.0, res=5.0))   # fixed so maps stack across matches
     ev = events_all[events_all.match_id == mid]
@@ -1295,7 +1322,7 @@ ATT_C, DEF_C, BEN_C = "#d62728", "#1f77b4", "#2ca02c"
 
 REACTION_S, VMAX, ARRIVAL_SIGMA = 0.7, 7.0, 0.45
 
-GIF_PRE_S, GIF_POST_S = 1.0, 1.0
+GIF_PRE_S, GIF_POST_S = 1.0, 0.5
 
 MIN_VIEW_S = 5.0
 
@@ -1303,7 +1330,7 @@ PAD_BEFORE_SHARE = 2 / 3
 
 PASS_AFTER_S = 2.0
 
-PASS_SHOW_S = 3.0
+PASS_SHOW_S = 2.0
 
 PAUSE_START_S, PAUSE_PEAK_S = 0.8, 2.5
 
@@ -1405,6 +1432,37 @@ LONG_PASS_RISK = 0.4
 
 PITCH_LEN, PITCH_HALF_LEN = 105.0, 52.5
 
+PASS_MODEL = None
+
+PASS_FEATURES = ["pass_m", "lane_margin", "spot_margin", "lane_defenders", "passer_turn_deg", "turn_deg",
+                 "near_def_spot", "near_def_ball", "forward", "lateral", "spot_x", "line_dist", "def_near_spot",
+                 "def_near_line", "recv_speed"]
+
+PASS_OPEN_P = 0.70
+
+W_PASS = 1.0
+
+PASS_CANDIDATES = 10
+
+PASS_AWARE_TOP = 4
+
+LEAD_MIN_CLEAR_M = 10.0
+
+LEAD_MARGIN_S = 1.0
+
+LEAD_MAX_M = 15.0
+
+LEAD_STEP_M = 1.0
+
+LEAD_MIN_P = 0.5
+
+def pass_success(feats: dict) -> float:
+    """Chance a pass with these features succeeds: the fitted PASS_MODEL, or a stand-in from the lane and spot."""
+    if PASS_MODEL is not None:
+        X = pd.DataFrame([{k: feats[k] for k in PASS_FEATURES}])
+        return float(np.clip(PASS_MODEL.predict(X)[0], 0.01, 0.99))
+    return float(np.clip((1 - feats["_p_lane"]) * (1 - feats["_p_spot"]), 0.01, 0.99))
+
 def pass_long_risk(dist):
     """Extra chance a pass of `dist` metres goes astray just from its length: 0 up to PASS_LONG_M, rising to
     LONG_PASS_RISK at PASS_LONG_M + PASS_LONG_SPAN_M."""
@@ -1453,12 +1511,34 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     else:
         lane_margin, p_lane, in_lane = 99.0, float(pass_long_risk(dist)), 0
     p_spot = float(sig(spot_margin + SPOT_MARGIN_S))
-    contested = bool(p_lane > LANE_CONTEST_P or spot_margin < -SPOT_MARGIN_S)
+    near_spot = float(np.linalg.norm(P[dfn] - spot, axis=1).min()) if len(dfn) else 30.0
+    near_ball = float(np.linalg.norm(P[dfn] - ball, axis=1).min()) if len(dfn) else 30.0
+    if len(dfn):                                   # how close defenders stand to the straight line of the pass
+        seg = spot - ball
+        tt = np.clip(((P[dfn] - ball) @ seg) / (seg @ seg + 1e-9), 0, 1)
+        dline = np.linalg.norm(P[dfn] - (ball + tt[:, None] * seg), axis=1)
+        line_dist = float(dline.min())
+        def_near_line = int((dline < 3.0).sum())
+        def_near_spot = int((np.linalg.norm(P[dfn] - spot, axis=1) < 5.0).sum())
+    else:
+        line_dist, def_near_line, def_near_spot = 30.0, 0, 0
+    feats = dict(pass_m=dist, lane_margin=float(np.clip(lane_margin, -5, 5)),
+                 spot_margin=float(np.clip(spot_margin, -5, 5)), lane_defenders=in_lane, passer_turn_deg=p_ang,
+                 turn_deg=ang, near_def_spot=min(near_spot, 30.0), near_def_ball=min(near_ball, 30.0),
+                 forward=float(spot[0] - ball[0]), lateral=float(abs(spot[1] - ball[1])), spot_x=float(spot[0]),
+                 line_dist=min(line_dist, 30.0), def_near_spot=def_near_spot, def_near_line=def_near_line,
+                 recv_speed=float(np.linalg.norm(V[r_col])), _p_lane=p_lane, _p_spot=p_spot)
+    p_ok = pass_success(feats)
+    if PASS_MODEL is not None:
+        contested = bool(p_ok < PASS_OPEN_P)
+    else:
+        contested = bool(p_lane > LANE_CONTEST_P or spot_margin < -SPOT_MARGIN_S)
     return dict(lane=round(p_lane, 3), spot=round(p_spot, 3), lane_defenders=in_lane, passer_turn_deg=round(p_ang),
                 lane_margin=round(lane_margin, 2), spot_margin=round(spot_margin, 2), pass_m=round(dist, 1),
                 t_ball=round(t_ball, 2), t_run=round(t_run, 2), t_def=round(t_def, 2), turn_deg=round(ang),
                 lane_cut=bool(p_lane > LANE_CONTEST_P), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
-                contested=contested)
+                p_success=round(p_ok, 3), model=PASS_MODEL is not None,
+                features={k: round(float(feats[k]), 3) for k in PASS_FEATURES}, contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
                      offside=False, exclude_carrier=False, center_target=False) -> dict | None:
@@ -1529,24 +1609,38 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     car = ball_carrier(st, trk)
     passer = next((k for k in st["att"] if int(trk.player_ids[k]) == car), None) if car is not None else None
 
-    def is_contested(r, c):                 # see pass_risk: lane, spot race, passer's and receiver's turns
+    def prisk(r, c):                        # see pass_risk: lane, spot race, turns, and the chance it works
         if (r, c) not in risk:
             risk[(r, c)] = pass_risk(P, V, st["dfn"], ball, int(att[r]), pts[c], passer)
-        return risk[(r, c)]["contested"]
+        return risk[(r, c)]
 
-    def pick(row, mask=None):               # a teammate's spot: the best cell, or the middle of his best area
-        row = row if mask is None else row * mask
+    def is_contested(r, c):
+        return prisk(r, c)["contested"]
+
+    pass_aware = set(np.argsort(-benefit)[:PASS_AWARE_TOP].tolist()) if W_PASS > 0 else set()
+
+    def pick(r, row, mask=None):            # a teammate's spot: the best cell, or the middle of his best area, then
+        row = row if mask is None else row * mask   # the easiest pass among the best cells there (passer's view)
         c = int(np.argmax(row))
-        if not center_target or row[c] <= 0:
+        if row[c] <= 0:
             return c
         top = row >= TARGET_AREA_FRAC * row[c]
-        w = row[top]
-        cen = (pts[top] * w[:, None]).sum(0) / w.sum()
-        cand = np.flatnonzero(top)
-        return int(cand[np.argmin(np.linalg.norm(pts[cand] - cen, axis=1))])
+        if center_target:
+            w = row[top]
+            cen = (pts[top] * w[:, None]).sum(0) / w.sum()
+            cand = np.flatnonzero(top)
+            c = int(cand[np.argmin(np.linalg.norm(pts[cand] - cen, axis=1))])
+        if r in pass_aware:
+            cand = np.flatnonzero(top)
+            cand = cand[np.argsort(-row[cand])][:PASS_CANDIDATES]
+            cand = np.unique(np.append(cand, c))
+            val = [row[k] * prisk(r, int(k))["p_success"] ** W_PASS for k in cand]
+            c = int(cand[int(np.argmax(val))])
+        return c
 
-    best_c = np.array([pick(score[r]) for r in range(len(att))])       # each teammate's best spot
+    best_c = np.array([pick(r, score[r]) for r in range(len(att))])    # each teammate's best spot
     rows = np.arange(len(att))
+    pass_p = np.array([prisk(r, c)["p_success"] if r in pass_aware else 1.0 for r, c in zip(rows, best_c)])
     ranking = pd.DataFrame({"player_id": trk.player_ids[att], "col": att, "benefit": benefit,
                             "share": benefit / max(benefit.sum(), 1e-12),
                             "tx": pts[best_c, 0], "ty": pts[best_c, 1], "time_s": t_att[rows, best_c],
@@ -1554,12 +1648,42 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                             "dist_m": np.linalg.norm(pts[best_c] - P[att], axis=1),
                             "control_at_spot": pc[best_c], "nearest_def_m": d_def[best_c],
                             "free_at_spot": free[best_c],
-                            "contested": [is_contested(r, c) for r, c in zip(rows, best_c)]}
-                           ).sort_values("benefit", ascending=False)
+                            "contested": [is_contested(r, c) for r, c in zip(rows, best_c)],
+                            "pass_p": pass_p, "rank": benefit * pass_p ** W_PASS, "lead_m": 0.0}
+                           ).sort_values("rank", ascending=False)
     ranking["name"] = ranking.player_id.map(mins["name"])
     pos_of = {int(a_): r for r, a_ in enumerate(att)}
     ranking["risk"] = [risk.get((pos_of[int(col)], int(c)), {}) for col, c in
                        zip(ranking.col, best_c[[pos_of[int(col)] for col in ranking.col]])]
+    # lead pass: if the top runner has a long free run toward goal from his spot, play it ahead for him to run onto
+    r0 = pos_of[int(ranking.iloc[0].col)]
+    c0 = int(best_c[r0])
+    start = pts[c0].astype(float)
+    u = np.array([PITCH_HALF_LEN, 0.0]) - start
+    u = u / (np.linalg.norm(u) + 1e-9)
+    clear = 0.0
+    for d in np.arange(LEAD_STEP_M, LEAD_MAX_M + LEAD_MIN_CLEAR_M + 1e-6, LEAD_STEP_M):
+        s_ = start + u * d
+        if s_[0] > PITCH_HALF_LEN - 2 or abs(s_[1]) > 32:
+            break
+        t_r = float(arrival_times(P[[att[r0]]], V[[att[r0]]], s_[None])[0, 0])
+        t_d = float(arrival_times(P[st["dfn"]], V[st["dfn"]], s_[None])[:, 0].min()) if len(st["dfn"]) else 99.0
+        if t_d - t_r < LEAD_MARGIN_S:
+            break
+        clear = float(d)
+    if clear >= LEAD_MIN_CLEAR_M:
+        d_lead = min(clear - LEAD_STEP_M, LEAD_MAX_M)
+        s_ = start + u * d_lead
+        rk = pass_risk(P, V, st["dfn"], ball, int(att[r0]), s_, passer)
+        if rk["p_success"] >= LEAD_MIN_P:
+            rk = dict(rk, lead=True, lead_m=round(d_lead, 1), clear_m=round(clear, 1),
+                      from_x=round(float(start[0]), 1), from_y=round(float(start[1]), 1))
+            i0 = ranking.index[0]
+            ranking.loc[i0, ["tx", "ty", "lead_m"]] = [float(s_[0]), float(s_[1]), float(d_lead)]
+            ranking.loc[i0, "time_s"] = float(arrival_times(P[[att[r0]]], V[[att[r0]]], s_[None])[0, 0])
+            ranking.loc[i0, "dist_m"] = float(np.linalg.norm(s_ - P[att[r0]]))
+            ranking.loc[i0, "contested"] = bool(rk["contested"])
+            ranking.at[i0, "risk"] = rk
     top = ranking.iloc[0]
     found_pockets = []
     if len(pocket_masks) > 1:              # the best runner into each pocket (a different player for each)
@@ -1571,7 +1695,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
             r = next((r for r in order if sub[r].max() > 0 and int(trk.player_ids[att[r]]) not in used), None)
             if r is None:
                 continue
-            c = pick(score[r], m)
+            c = pick(r, score[r], m)
             pid = int(trk.player_ids[att[r]])
             used.add(pid)
             found_pockets.append(dict(player_id=pid, name=mins["name"].get(pid, str(pid)), col=int(att[r]),
@@ -1585,7 +1709,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i),
                 usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)], contested=bool(top.contested),
-                pockets=found_pockets)
+                pockets=found_pockets, lead_m=float(top.lead_m))
 
 def draw_pitch(ax, L=105, W=68, color="#999"):
     ax.plot([-L / 2, L / 2, L / 2, -L / 2, -L / 2], [-W / 2, -W / 2, W / 2, W / 2, -W / 2], color=color, lw=1)
@@ -1605,7 +1729,7 @@ def match_clock(trk, i):
 def build_ctx(mid):
     trk, meta = load_match(mid)
     grid = Grid(meta.pitch_length, meta.pitch_width)
-    return MatchContext(trk, meta, grid, value_surface(grid.points), ep, dict(zip(meta.players.player_id, meta.players.role)),
+    return MatchContext(trk, meta, grid, value_surface(grid.points), ep, match_roles(trk, meta),
                         exclude=mid if CF_LEAVE_ONE_OUT else None, coarse=COARSE)
 
 def run_scene(ctx, run, i, with_created=False):

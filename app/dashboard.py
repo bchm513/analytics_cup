@@ -877,12 +877,17 @@ his own pull opened, the player on the ball, anyone in an offside position, keep
 final third (a center-back stepping into space elsewhere in the opponent's half can be suggested). Long passes count
 as harder: past 25 m, the further the spot from the ball, the less it counts and the more likely it reads as contested.
 
-**Contested.** Whether a pass played into the spot now would work. Two checks: the **pass's path** (is the chance
-that some defender cuts it out, all defenders combined and counting the passer's turn, over 35%?) and the **spot**
-(could a defender get there more than 1.5 s before the receiver can take the ball, counting the time he needs to turn
-if he is running the other way?). Either one makes it contested. The arrow and the space contours fade from the team's color (open) toward gray (contested), changing
-most between 25 and 75 on a 0-100 openness score; contested ones are dotted with a hollow star. Click a star for its
-numbers. *Gets there first* is a separate number: the runner's chance of beating every defender to the spot.
+**Contested.** How likely a pass played into the spot now is to work, from a **pass-success model**: fitted to
+SkillCorner's own completion estimates for every passing option in the data, from what the tracking shows (pass
+length, how close defenders are to the pass's path and to the spot, the passer's and receiver's turns), and checked
+against real passes. Below a 70% chance it's contested. The arrow and the space contours fade from the team's color
+toward gray as the chance drops (gray at 45% or less), and the contours get fainter too when the pass is unlikely.
+Contested ones are dotted with a hollow star. Click a star for its numbers. The spot itself is chosen with the
+passer in mind: among the best spots in a teammate's area, the one whose pass is most likely to work.
+
+**Lead pass.** When the suggested runner has a long free run toward goal from his spot (at least 10 m, a second clear
+of every defender all the way), the star moves ahead of him toward goal (up to 15 m) for him to run onto, and its
+details say so. *Gets there first* is a separate number: the runner's chance of beating every defender to the spot.
 
 **Where.** The center of the opened space in the opponent's half. Lanes from the attacking team's view: wings
 (beyond the edge of the box), half-spaces (between the box edge and the penalty arc), center. Depths: the middle third
@@ -891,8 +896,8 @@ space is scored); a play's summary gives the center at its peak.
 
 **Timeline.** Every play is shown for at least 5 seconds; frames outside the movement's own window are context only.
 *Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments. Each play is shown from 1 s before the
-movement to 1 s after it (or its peak); the team's next pass is included, with 2 s after it, only if it comes within
-3 s. Short plays get extra context, mostly before. When a short window would show no space, the drawing starts up
+movement to half a second after it (or its peak); the team's next pass is included, with 2 s after it, only if it
+comes within 2 s. Short plays get extra context, mostly before. When a short window would show no space, the drawing starts up
 to 2 s early.
 
 **Positions** are the match-sheet roles, with left and right swapped when a player has been playing on the other
