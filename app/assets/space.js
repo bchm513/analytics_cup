@@ -70,10 +70,11 @@ function ramp(rgb, a0, a1) {
 
 // Space layers are drawn as contour lines (or lines over a light fill) instead of heat maps.
 // lv = [first level, step]; alpha = line strength from the Layers panel (0.2-1).
-function contour(arr, g, rgb, lv, alpha, fill, width, lineK, fillK) {
+function contour(arr, g, rgb, lv, alpha, fill, width, lineK, fillK, dash) {
   const t = {type: "contour", x: g.xs, y: g.ys, z: zgrid(arr, g, -1), zmin: 0, zmax: 1, autocontour: false,
              contours: {start: lv[0], end: 1, size: lv[1], coloring: fill ? "fill" : "lines", showlabels: false},
              showscale: false, hoverinfo: "skip", line: {smoothing: 1.1, width: width || 1.5}};
+  if (dash) t.line.dash = dash;
   if (fill) {
     // faint tint inside the outermost line, a little stronger where the lines are dense
     const fk = fillK || 1, lk = lineK || 1;
@@ -179,7 +180,8 @@ function swContour(rgb) {
 function swSvg(inner) { return `<svg width="26" height="16" viewBox="0 0 26 16">${inner}</svg>`; }
 const LEGEND = [
   ["created", () => swContour(C.created), "<b>Usable space</b>: space the movement opened that a teammate can get to first, in the attacking team's color when the best pass into it is open and fading to gray as it gets contested; " +
-   "each line is a level and the shading deepens where they are dense; the star marks the best spot for the teammate who gains most. Fainter lines: space opened that nobody can reach in time"],
+   "each line is a level and the shading deepens where they are dense; the star marks the best spot for the teammate who gains most. Fainter lines: space opened that nobody can reach in time. " +
+   "Dashed lines and a <i>tight</i> label: too little free room around the star for a realistic pass (contested)"],
   ["prime", () => swContour(C.prime), "<b>Prime space</b>: space that was both designed and actually open"],
   ["designed", () => swContour(C.designed), "<b>Designed space</b>: what the attack's shape opens, ignoring defenders"],
   ["pc", T => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(${rgbOf(T.att)},0.8)" stroke-width="1.4"/>` +
@@ -249,11 +251,13 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         const top = (f.bens || [])[0];
         const uCol = rgbOf(top ? suggestColor(top, TC.att) : TC.att);
         const Au = A * passFade(top);                       // fainter when the pass into the space is unlikely
+        // too little free room at the suggested spot (review set 7): the space is drawn with dashed lines
+        const dsh = top && top.risk && top.risk.tight ? "dash" : undefined;
         if (data.has_usable) {
-          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * Au, F, 1));
-          if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], Au, F, 2, 0.75, 1.45));
+          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * Au, F, 1, 1, 1, dsh));
+          if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], Au, F, 2, 0.75, 1.45, dsh));
         } else if (f.created) {
-          traces.push(contour(f.created, g, uCol, [0.08, 0.14], Au, F, 1.8));
+          traces.push(contour(f.created, g, uCol, [0.08, 0.14], Au, F, 1.8, 1, 1, dsh));
         }
       }
       if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
@@ -332,9 +336,13 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           traces.push({type: "scatter", mode: "markers", x: [b.x1], y: [b.y1], hoverinfo: "text",
                        customdata: [["star", JSON.stringify(b)]],
                        hovertext: `${b.name}: best spot, ${Math.round(b.share * 100)}% of the usable space` +
-                                  (b.contested ? ", contested" : "") + " (click for details)",
+                                  (b.risk && b.risk.tight ? `, tight space (${b.risk.room_m2 > 0 ? b.risk.room_m2 + " m² free" : "no free room"})` :
+                                   (b.contested ? ", contested" : "")) + " (click for details)",
                        marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 15 : 11, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
+          if (n === 0 && b.risk && b.risk.tight)                   // label the tight space next to the star
+            anns.push({x: b.x1, y: b.y1, text: b.risk.room_m2 > 0 ? `tight · ${b.risk.room_m2} m² free` : "tight · no free room", showarrow: false, yshift: 14,
+                       font: {size: 10, color: col}, bgcolor: "rgba(255,255,255,0.7)"});
         });
       }
       if (L.has("bens") && f.pockets) {
@@ -502,7 +510,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const head = b.other ? `**${b.name}**: best runner into another pocket of opened space (${pct(b.pocket)} of it)`
                            : `**${b.name}**: best spot for the teammate who gains most (${pct(b.share)} of the usable space)`;
       const model = r.p_success !== undefined && r.model;
-      const verdict = model
+      const tight = r.tight ? [`- **Tight space**: only ${r.room_m2} m² of free opened space around the spot ` +
+                               `(below the ${r.room_min ?? "fitted"} m² a realistic pass needs), so it reads as contested`]
+                            : (r.room_m2 !== undefined ? [`- Free room around the spot: ${r.room_m2} m²`] : []);
+      const verdict = r.tight ? `**Contested: tight space.** The pass itself works about ${pct(r.p_success)} of the ` +
+                                "time, but there is too little room to receive it."
+        : model
         ? (b.contested ? `**Contested**: a pass like this works about ${pct(r.p_success)} of the time.`
                        : `**Open**: a pass like this works about ${pct(r.p_success)} of the time.`)
         : b.contested
@@ -512,7 +525,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const lead = r.lead ? [`- **Lead pass**: played ${r.lead_m} m ahead toward goal for him to run onto ` +
                              `(${r.clear_m} m of free run, a second clear of every defender)`] : [];
       const m = v => (v === undefined || v === null || Math.abs(v) > 50) ? "–" : `${v > 0 ? "+" : ""}${v} s`;
-      return [head, "", ...lead,
+      return [head, "", ...lead, ...tight,
         ...(model ? [`- Chance the pass works: ${pct(r.p_success)} (pass-success model)`] : []),
         `- Pass from the ball: ${r.pass_m ?? "–"} m, arriving in ${r.t_ball ?? "–"} s` +
           (r.passer_turn_deg > 45 ? ` (the passer has to turn ${r.passer_turn_deg}° to play it)` : ""),

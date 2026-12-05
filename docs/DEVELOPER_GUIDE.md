@@ -32,6 +32,7 @@ analytics-cup-football/
 │   ├── extract_core.py        regenerates src/spacecreation/core.py from the notebook
 │   ├── count_examples.py      counts movements and team plays, and sizes the final blind review
 │   ├── fit_pass_model.py      fits the pass-success model (data/outputs/pass_model.pkl) and its report
+│   ├── fit_room_threshold.py  fits ROOM_MIN_M2, the free room a suggestion needs (data/outputs/room_threshold.json)
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -717,6 +718,39 @@ Themes from the notes:
 On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
+
+**Set 7 (v10).** 30 cases: real 96%, pulled 96%, opened space 96%, marked defenders 96%, missed 0%, contours 88%,
+suggestion 96%, contested call 95% (8 unsure). "Already there before the draw" is gone (only R27, a player simply out
+of position). Data issues: R26 (wrong team in possession), R30 (ball in the air, not in possession), R25 (tagging
+jitter at the start, no effect).
+
+| Theme | Cases | Change |
+|---|---|---|
+| Small opening, not a realistic pass | R04, R07, R11, R13, R28 | tight-space rule (below) |
+| Pass harder than suggested | R10, R12, R18, R20 | not changed: `PASS_OPEN_P` stays 0.70 (Ben's call); the room rule catches some |
+| Short start-to-pass window (the passer had already chosen) | R08, R11, R15 | kept as is for now (Ben's call) |
+| Runner choice | R06 (one further ahead), R19, R24 | not changed (the model is consistent; noted) |
+| Fantastic example | R29 (Adelaide team play, P1 34:54) | kept for the write-up |
+
+**Tight space (`ROOM_MIN_M2`).** The room at a suggested spot is the free part of the opened space next to it:
+cells inside the opened space's outermost contour (`ROOM_FRAC` 0.08 of its peak) that the attack controls (pitch
+control ≥ `ROOM_PC` 0.5) with no defender within `DEF_CLEAR_M` (3 m), one connected patch within `ROOM_R_MAX_M`
+(12 m); the largest patch touching `ROOM_REACH_M` (3 m) of the spot counts (`free_room`). Below `ROOM_MIN_M2` the
+suggestion is contested whatever the pass's chance (a lead pass, with its 10 m free run, never is). The dashboard
+draws its space with dashed lines and labels the star *tight · x m² free*; the star's details give the room.
+`ROOM_MIN_M2` is fitted by `scripts/fit_room_threshold.py` (run by `run_all.py` after the pass model): for every
+credited movement whose team's next pass went into the space it opened, the room at the pass's target when it was
+played, and whether the team still had the ball 2 s after it arrived. The threshold is the room below which those
+passes mostly fail (kept rate under 50%, smoothed to rise with room); if they never do, the room below which they
+keep it 10 points less often than the roomier half. Results: `data/outputs/room_threshold.json` (loaded by
+`loader.init`), `room_threshold_report.md`, `room_by_pass.csv`. Until it is run, `ROOM_MIN_M2` = 40 m². The report
+also says how many of a sample of 400 suggestions it would call tight. Suggestions only: nothing is rescored.
+
+First full fit (2026-12-04, 311 passes into opened space, 61% kept): the break is between no free room and any.
+Passes with no free opened room next to the target kept the ball 37% of the time (105 passes); with any room at all,
+about 70–75%. So the threshold is effectively "no free room" (under one 4 m² cell); about a third of suggestions fall
+there. The first run used a 10-point fallback (16 m²) because a sub-cell threshold was wrongly treated as trivial;
+fixed, so the 50% rule stands.
 
 **Set 6 (already out of position).** 31 cases on v9; 17 had no note (good examples, by Ben's rule that a case
 without a note is good). The main theme, in 7 cases (R01, R04, R08, R15, R17, R20, R31): the defender was already

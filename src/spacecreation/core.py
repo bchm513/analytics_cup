@@ -1442,6 +1442,50 @@ def possession_check(st):
     dd = np.linalg.norm(P[st["dfn"]] - ball, axis=1).min() if len(st["dfn"]) else np.inf
     return not (dd <= CARRIER_R_M and dd < da)
 
+ROOM_PC = 0.5
+
+ROOM_FRAC = 0.08
+
+ROOM_R_MAX_M = 12.0
+
+ROOM_REACH_M = 3.0
+
+ROOM_MIN_M2 = 40.0
+
+ROOM_KEEP_S = 2.0
+
+ROOM_TARGET = 0.5
+
+ROOM_DROP = 0.10
+
+def free_room(grid, pc, spot, d_def, opened=None):
+    """Area (m²) of the connected free patch around `spot`: inside the opened space (opened >= ROOM_FRAC of its peak;
+    skipped when `opened` is None), attackers control it (pc >= ROOM_PC) and no defender is within DEF_CLEAR_M (`d_def`,
+    each grid point's distance to the nearest defender), within ROOM_R_MAX_M. `pc` covers every grid point (0 where
+    not computed). The spot itself may sit just off such a patch (he takes the ball into it): the largest patch
+    touching ROOM_REACH_M around the spot counts. 0 when there is none."""
+    from scipy.ndimage import label
+    spot = np.asarray(spot, float)
+    near = np.linalg.norm(grid.points - spot, axis=1) <= ROOM_R_MAX_M
+    mask = near & (np.nan_to_num(pc, nan=0.0) >= ROOM_PC) & (d_def >= DEF_CLEAR_M)
+    if opened is not None:
+        mask &= opened >= ROOM_FRAC * max(float(opened.max()), 1e-12)
+    lab, n = label(mask.reshape(grid.ny, grid.nx))
+    lab = lab.ravel()
+    touch = np.unique(lab[(np.linalg.norm(grid.points - spot, axis=1) <= ROOM_REACH_M) & (lab > 0)])
+    if not len(touch):
+        return 0.0
+    return float(max((lab == k).sum() for k in touch) * grid.cell_area)
+
+def room_at(grid, P, V, att, dfn, ball, spot, opened=None):
+    """free_room with pitch control computed only near the spot (for scripts and checks outside a scene)."""
+    spot = np.asarray(spot, float)
+    near = np.linalg.norm(grid.points - spot, axis=1) <= ROOM_R_MAX_M + grid.res
+    pc = np.zeros(len(grid.points))
+    pc[near] = pitch_control(P[att], V[att], P[dfn], V[dfn], ball, grid.points[near])
+    d_def = np.linalg.norm(grid.points[:, None] - P[dfn][None], axis=-1).min(1)
+    return free_room(grid, pc, spot, d_def, opened)
+
 def opened_pockets(ctx, opened):
     """Separate pockets of opened space: connected areas above POCKET_FRAC of the peak, each holding at least
     POCKET_MIN_SHARE of the opened space (largest first, at most MAX_POCKETS). Returns a list of boolean cell masks."""
@@ -1687,6 +1731,13 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     pos_of = {int(a_): r for r, a_ in enumerate(att)}
     ranking["risk"] = [risk.get((pos_of[int(col)], int(c)), {}) for col, c in
                        zip(ranking.col, best_c[[pos_of[int(col)] for col in ranking.col]])]
+    # room at each spot: too little free area around it and the suggestion is contested ("tight space")
+    ranking["room_m2"] = [free_room(ctx.grid, pc, (tx, ty), d_def, opened) for tx, ty in zip(ranking.tx, ranking.ty)]
+    ranking["tight"] = ranking.room_m2 < ROOM_MIN_M2
+    ranking["contested"] = ranking.contested.astype(bool) | ranking.tight
+    ranking["risk"] = [dict(rk, room_m2=round(float(rm), 0), tight=bool(t),
+                            room_min=round(ROOM_MIN_M2, 0))
+                       for rk, rm, t in zip(ranking.risk, ranking.room_m2, ranking.tight)]
     # lead pass: if the top runner has a long free run toward goal from his spot, play it ahead for him to run onto
     r0 = pos_of[int(ranking.iloc[0].col)]
     c0 = int(best_c[r0])
@@ -1708,13 +1759,15 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
         s_ = start + u * d_lead
         rk = pass_risk(P, V, st["dfn"], ball, int(att[r0]), s_, passer)
         if rk["p_success"] >= LEAD_MIN_P:
-            rk = dict(rk, lead=True, lead_m=round(d_lead, 1), clear_m=round(clear, 1),
+            rk = dict(rk, lead=True, lead_m=round(d_lead, 1), clear_m=round(clear, 1), tight=False,
+                      room_m2=round(free_room(ctx.grid, pc, s_, d_def), 0),
                       from_x=round(float(start[0]), 1), from_y=round(float(start[1]), 1))
             i0 = ranking.index[0]
             ranking.loc[i0, ["tx", "ty", "lead_m"]] = [float(s_[0]), float(s_[1]), float(d_lead)]
             ranking.loc[i0, "time_s"] = float(arrival_times(P[[att[r0]]], V[[att[r0]]], s_[None])[0, 0])
             ranking.loc[i0, "dist_m"] = float(np.linalg.norm(s_ - P[att[r0]]))
-            ranking.loc[i0, "contested"] = bool(rk["contested"])
+            ranking.loc[i0, "contested"] = bool(rk["contested"])    # a long free run is never tight
+            ranking.loc[i0, ["tight", "room_m2"]] = [False, float(rk["room_m2"])]
             ranking.at[i0, "risk"] = rk
     top = ranking.iloc[0]
     found_pockets = []
@@ -1730,9 +1783,13 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
             c = pick(r, score[r], m)
             pid = int(trk.player_ids[att[r]])
             used.add(pid)
+            room = free_room(ctx.grid, pc, pts[c], d_def, opened)
             found_pockets.append(dict(player_id=pid, name=mins["name"].get(pid, str(pid)), col=int(att[r]),
                                       tx=float(pts[c, 0]), ty=float(pts[c, 1]), time_s=float(t_att[r, c]),
-                                      ease=float(ease[r, c]), contested=is_contested(r, c), risk=risk[(r, c)],
+                                      ease=float(ease[r, c]),
+                                      contested=is_contested(r, c) or room < ROOM_MIN_M2,
+                                      risk=dict(risk[(r, c)], room_m2=round(room, 0), tight=room < ROOM_MIN_M2,
+                                                room_min=round(ROOM_MIN_M2, 0)),
                                       score=float(sub[r, c]), pocket_share=float(opened[m].sum() / tot),
                                       cx=float((opened[m] * pts[m, 0]).sum() / opened[m].sum()),
                                       cy=float((opened[m] * pts[m, 1]).sum() / opened[m].sum())))
@@ -1741,7 +1798,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i),
                 usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)], contested=bool(top.contested),
-                pockets=found_pockets, lead_m=float(top.lead_m))
+                pockets=found_pockets, lead_m=float(top.lead_m), room_m2=float(top.room_m2), tight=bool(top.tight))
 
 def draw_pitch(ax, L=105, W=68, color="#999"):
     ax.plot([-L / 2, L / 2, L / 2, -L / 2, -L / 2], [-W / 2, -W / 2, W / 2, W / 2, -W / 2], color=color, lw=1)

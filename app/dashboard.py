@@ -888,6 +888,11 @@ toward gray as the chance drops (gray at 45% or less), and the contours get fain
 Contested ones are dotted with a hollow star. Click a star for its numbers. The spot itself is chosen with the
 passer in mind: among the best spots in a teammate's area, the one whose pass is most likely to work.
 
+**Tight space.** A suggestion is also contested when there is too little free room around the spot to receive the
+ball: the free part of the opened space next to it (controlled by the attack, no defender within 3 m) is below a size
+fitted from real passes into opened space (the room below which they mostly fail to keep the ball). Its space is drawn
+with dashed lines and the star is labeled *tight*.
+
 **Lead pass.** When the suggested runner has a long free run toward goal from his spot (at least 10 m, a second clear
 of every defender all the way), the star moves ahead of him toward goal (up to 15 m) for him to run onto, and its
 details say so. *Gets there first* is a separate number: the runner's chance of beating every defender to the spot.

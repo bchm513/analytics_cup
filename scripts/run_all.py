@@ -69,6 +69,8 @@ def main():
     if not a.quick and not a.skip_analysis:     # the pass-success model the suggestions use (a few minutes)
         print("\n=== fit_pass_model.py ===", flush=True)
         subprocess.run([sys.executable, str(ROOT / "scripts" / "fit_pass_model.py")], check=True)
+        print("\n=== fit_room_threshold.py ===", flush=True)
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "fit_room_threshold.py")], check=True)
     # notebooks/extras/ is a record of earlier exploration and isn't run here
     steps = (["04_where_space_opens.ipynb"] if a.quick else
              ["02_validation.ipynb", "03_skillcorner_runs.ipynb", "04_where_space_opens.ipynb"])

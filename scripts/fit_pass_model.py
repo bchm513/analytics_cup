@@ -33,7 +33,9 @@ import pandas as pd
 
 import warnings
 
-os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 1))
+# One below the logical core count: joblib then skips counting physical cores, which fails harmlessly on Windows
+# but prints a traceback
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(max(1, (os.cpu_count() or 2) - 1)))
 # Harmless on Windows: joblib can't count physical cores (it falls back to logical ones) and prints a traceback
 warnings.filterwarnings("ignore", message="Could not find the number of physical cores")
 ROOT = Path(__file__).resolve().parents[1]

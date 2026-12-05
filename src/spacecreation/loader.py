@@ -243,6 +243,18 @@ def check_version(out: Path):
         warnings.warn(msg, stacklevel=3)
 
 
+def load_room_threshold(out: Path):
+    """ROOM_MIN_M2 from scripts/fit_room_threshold.py (data/outputs/room_threshold.json); the default in core.py
+    stays when it hasn't been run."""
+    import json
+    f = Path(out) / "room_threshold.json"
+    if f.exists():
+        try:
+            core.ROOM_MIN_M2 = float(json.loads(f.read_text())["room_min_m2"])
+        except Exception as exc:                       # a bad file never stops the dashboard
+            print(f"WARNING: couldn't read {f}: {exc!r}")
+
+
 def init(root, match_ids=None, verbose=True):
     root = Path(root).resolve()
     quick = os.environ.get("SPACECREATION_QUICK", "") == "1"   # quick mode: pose matches, separate folders
@@ -254,6 +266,7 @@ def init(root, match_ids=None, verbose=True):
     core.OUT_DIR = work / "outputs"
     core.FIG_DIR = root / "figures" / "quick" if quick else root / "figures"
     core.PASS_MODEL = load_pass_model(root, core.OUT_DIR)
+    load_room_threshold(core.OUT_DIR)
     if quick and not match_ids:
         match_ids = core.QUICK_MATCHES
     if not (core.DATA_DIR / "matches").is_dir():
