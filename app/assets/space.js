@@ -181,7 +181,7 @@ function swSvg(inner) { return `<svg width="26" height="16" viewBox="0 0 26 16">
 const LEGEND = [
   ["created", () => swContour(C.created), "<b>Usable space</b>: space the movement opened that a teammate can get to first, in the attacking team's color when the best pass into it is open and fading to gray as it gets contested; " +
    "each line is a level and the shading deepens where they are dense; the star marks the best spot for the teammate who gains most. Fainter lines: space opened that nobody can reach in time. " +
-   "Dashed lines and a <i>tight</i> label: too little free room around the star for a realistic pass (contested)"],
+   "Very thin dashed lines: little free room around the star for a realistic pass (contested); hover over the space for the room"],
   ["prime", () => swContour(C.prime), "<b>Prime space</b>: space that was both designed and actually open"],
   ["designed", () => swContour(C.designed), "<b>Designed space</b>: what the attack's shape opens, ignoring defenders"],
   ["pc", T => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(${rgbOf(T.att)},0.8)" stroke-width="1.4"/>` +
@@ -251,13 +251,26 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         const top = (f.bens || [])[0];
         const uCol = rgbOf(top ? suggestColor(top, TC.att) : TC.att);
         const Au = A * passFade(top);                       // fainter when the pass into the space is unlikely
-        // too little free room at the suggested spot (review set 7): the space is drawn with dashed lines
-        const dsh = top && top.risk && top.risk.tight ? "dash" : undefined;
+        // little free room at the suggested spot (review sets 7-8): the space is drawn with very thin dashed lines,
+        // and hovering over it says so
+        const tight = !!(top && top.risk && top.risk.tight);
+        const dsh = tight ? "dash" : undefined, wk = tight ? 0.35 : 1;
         if (data.has_usable) {
-          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * Au, F, 1, 1, 1, dsh));
-          if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], Au, F, 2, 0.75, 1.45, dsh));
+          if (f.created) traces.push(contour(f.created, g, uCol, [0.08, 0.14], 0.45 * Au, F, 1 * wk, 1, 1, dsh));
+          if (f.usable) traces.push(contour(f.usable, g, uCol, [0.08, 0.14], Au, F, 2 * wk, 0.75, 1.45, dsh));
         } else if (f.created) {
-          traces.push(contour(f.created, g, uCol, [0.08, 0.14], Au, F, 1.8, 1, 1, dsh));
+          traces.push(contour(f.created, g, uCol, [0.08, 0.14], Au, F, 1.8 * wk, 1, 1, dsh));
+        }
+        const area = data.has_usable ? (f.usable || f.created) : f.created;
+        if (tight && area) {                                // invisible hover targets over the space itself
+          const xs = [], ys = [];
+          for (let r = 0; r < g.ny; r++) for (let c = 0; c < g.nx; c++)
+            if (area[r * g.nx + c] / 100 >= 0.08) { xs.push(g.xs[c]); ys.push(g.ys[r]); }
+          const room = top.risk.room_m2 > 0 ? `${top.risk.room_m2} m² free next to the spot` : "no free room next to the spot";
+          traces.push({type: "scatter", mode: "markers", x: xs, y: ys, hoverinfo: "text", showlegend: false,
+                       hovertext: `Little free room: ${room}, so the pass reads as contested`,
+                       hoverlabel: {bgcolor: "white", bordercolor: `rgb(${uCol})`, font: {color: "#222", size: 12}},
+                       marker: {size: 9, opacity: 0, color: `rgb(${uCol})`}});
         }
       }
       if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
@@ -336,13 +349,10 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
           traces.push({type: "scatter", mode: "markers", x: [b.x1], y: [b.y1], hoverinfo: "text",
                        customdata: [["star", JSON.stringify(b)]],
                        hovertext: `${b.name}: best spot, ${Math.round(b.share * 100)}% of the usable space` +
-                                  (b.risk && b.risk.tight ? `, tight space (${b.risk.room_m2 > 0 ? b.risk.room_m2 + " m² free" : "no free room"})` :
+                                  (b.risk && b.risk.tight ? `, little free room (${b.risk.room_m2 > 0 ? b.risk.room_m2 + " m²" : "none next to the spot"})` :
                                    (b.contested ? ", contested" : "")) + " (click for details)",
                        marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 15 : 11, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
-          if (n === 0 && b.risk && b.risk.tight)                   // label the tight space next to the star
-            anns.push({x: b.x1, y: b.y1, text: b.risk.room_m2 > 0 ? `tight · ${b.risk.room_m2} m² free` : "tight · no free room", showarrow: false, yshift: 14,
-                       font: {size: 10, color: col}, bgcolor: "rgba(255,255,255,0.7)"});
         });
       }
       if (L.has("bens") && f.pockets) {
@@ -470,7 +480,9 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const trig = (window.dash_clientside.callback_context.triggered[0] || {}).prop_id || "";
       if (!data) return 0;
       value = value || 0;
-      if (trig.startsWith("playdata")) return 0;           // open each play at the start of its window
+      // open each play at the start of its window; "go to a moment" opens at the typed clock, with the timeline
+      // reaching back before it
+      if (trig.startsWith("playdata")) return data.kind === "free" && data.start ? data.start : 0;
       if (trig.startsWith("tick")) return value >= max ? 0 : value + 1;
       if (trig.startsWith("back")) return Math.max(0, value - 1);
       if (trig.startsWith("fwd")) return Math.min(max, value + 1);
@@ -510,10 +522,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const head = b.other ? `**${b.name}**: best runner into another pocket of opened space (${pct(b.pocket)} of it)`
                            : `**${b.name}**: best spot for the teammate who gains most (${pct(b.share)} of the usable space)`;
       const model = r.p_success !== undefined && r.model;
-      const tight = r.tight ? [`- **Tight space**: only ${r.room_m2} m² of free opened space around the spot ` +
+      const tight = r.tight ? [`- **Little free room**: only ${r.room_m2} m² of free opened space around the spot ` +
                                `(below the ${r.room_min ?? "fitted"} m² a realistic pass needs), so it reads as contested`]
                             : (r.room_m2 !== undefined ? [`- Free room around the spot: ${r.room_m2} m²`] : []);
-      const verdict = r.tight ? `**Contested: tight space.** The pass itself works about ${pct(r.p_success)} of the ` +
+      const verdict = r.against_run ? `**Contested: against his run.** The passer has to turn ${r.passer_turn_deg}° ` +
+                                      "from where he is running to play it, so it is far harder than the numbers alone say."
+        : r.tight ? `**Contested: little free room.** The pass itself works about ${pct(r.p_success)} of the ` +
                                 "time, but there is too little room to receive it."
         : model
         ? (b.contested ? `**Contested**: a pass like this works about ${pct(r.p_success)} of the time.`

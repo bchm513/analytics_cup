@@ -706,12 +706,16 @@ def precompute_teamplay(mid, k):
                 notice=contour_notice(n_pulled, gpeak > 0, umax > 0, team=True))
 
 
+FREE_BEFORE_S = 10     # "go to a moment": seconds of timeline before the typed clock
+
+
 def precompute_free(mid, i0):
     c = CTX.get(mid)
     trk, g = c.trk, c.grid
     team = int(trk.poss_team[i0]) if trk.poss_team[i0] != -1 else int(c.meta.home_id)
     same = np.flatnonzero(trk.period == trk.period[i0])
-    idxs = list(range(int(max(i0 - 50, same[0])), int(min(i0 + 200, same[-1])) + 1))
+    # the timeline reaches FREE_BEFORE_S back so you can scrub to what led up to it; the play still opens at i0
+    idxs = list(range(int(max(i0 - FREE_BEFORE_S * core.FPS, same[0])), int(min(i0 + 200, same[-1])) + 1))
     frames = []
     for i in idxs:
         players, st = players_at(c, i, team)
@@ -724,7 +728,8 @@ def precompute_free(mid, i0):
                                 for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)]))
     return dict(kind="free", key=dict(match=int(mid), team=team, frames=idxs),
                 title=f"{core.team_names.get(team, '')} in possession, attacking left to right",
-                grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks={},
+                grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames,
+                marks={idxs.index(i0): "typed time"} if i0 in idxs else {},
                 start=idxs.index(i0) if i0 in idxs else 0, runner_path=[], a_pos=0, e_pos=0, movement=None,
                 runner=None, summary=f"Free exploration of {match_label(mid)} from {core.match_clock(trk, i0)}.",
                 names={str(p): name(p) for p in core.mins.index},
@@ -837,8 +842,14 @@ app = Dash(__name__, title="Space Creation Explorer", assets_folder=str(APP_DIR 
 POSE_GAMES = [1925299, 1996435]          # the two matches with body-pose data: listed first
 _scored = set(int(m) for m in core.RUNS.match_id.unique())
 _order = [m for m in POSE_GAMES if m in core.match_ids] + [m for m in core.match_ids if m not in POSE_GAMES]
-match_opts = [{"label": match_label(m) + (" (pose)" if m in POSE_GAMES else ""), "value": m}
-              for m in _order if m in _scored]
+def _match_opt(m):
+    """Dropdown entry: the match, then its id in small gray type (search finds either)."""
+    text = match_label(m) + (" (pose)" if m in POSE_GAMES else "")
+    return {"label": html.Span([text, html.Span(f"  {m}", className="match-id")]), "value": m,
+            "search": f"{text} {m}"}
+
+
+match_opts = [_match_opt(m) for m in _order if m in _scored]
 
 PITCH_ITEMS = [("attackers", "Attacking players"), ("defenders", "Defending players"), ("ball", "Ball"),
                ("path", "Path of the movement")]
@@ -888,10 +899,10 @@ toward gray as the chance drops (gray at 45% or less), and the contours get fain
 Contested ones are dotted with a hollow star. Click a star for its numbers. The spot itself is chosen with the
 passer in mind: among the best spots in a teammate's area, the one whose pass is most likely to work.
 
-**Tight space.** A suggestion is also contested when there is too little free room around the spot to receive the
-ball: the free part of the opened space next to it (controlled by the attack, no defender within 3 m) is below a size
-fitted from real passes into opened space (the room below which they mostly fail to keep the ball). Its space is drawn
-with dashed lines and the star is labeled *tight*.
+**Little free room.** A suggestion is also contested when there is no free room next to the spot to receive the
+ball: no free part of the opened space beside it (controlled by the attack, no defender within 3 m). Fitted from real
+passes into opened space: with no free room they kept the ball 37% of the time, with any room about 70%. Its space is
+drawn with very thin dashed lines; hover over it for the room.
 
 **Lead pass.** When the suggested runner has a long free run toward goal from his spot (at least 10 m, a second clear
 of every defender all the way), the star moves ahead of him toward goal (up to 15 m) for him to run onto, and its

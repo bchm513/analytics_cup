@@ -33,6 +33,7 @@ analytics-cup-football/
 │   ├── count_examples.py      counts movements and team plays, and sizes the final blind review
 │   ├── fit_pass_model.py      fits the pass-success model (data/outputs/pass_model.pkl) and its report
 │   ├── fit_room_threshold.py  fits ROOM_MIN_M2, the free room a suggestion needs (data/outputs/room_threshold.json)
+│   ├── show_aerial.py         lists set-piece restarts where the ball flew over players (the aerial fix)
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -719,6 +720,34 @@ On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of th
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
 
+**Set 8 (v10, little free room live).** 30 cases: real 100%, pulled 100%, opened space 100%, marked defenders 96%,
+missed 0%, contours 100%, suggestion 97%, contested call 100% (6 unsure). The room rule held up: R02, R06, R13
+right, R26 wrongly called tight. Great examples to keep: R07 (Auckland, Verstraete carry, P1 17:06) and R08 (Auckland
+team play, P2 81:14).
+
+| Theme | Cases | Change |
+|---|---|---|
+| Expected spot off the pitch ("should never happen") | R22 | `on_pitch`: expected spots (with the carried offset) clipped to the pitch; scoring change, next rescore (v11) |
+| Wording and look of the room flag | (general) | "little free room"; very thin dashed contours; the label only on hover over the space |
+| Pass harder: carrier running away from the pass | R11, R18 (also R10 in set 7) | `PASSER_TURN_CONTEST_DEG` 120°: a pass the running passer (> 2 m/s) has to turn at least this far to play is contested; the star's details say "against his run" |
+| Space made by the player on the ball, not the off-ball runner | R20, R27 (attribution in a team play) | not changed (attribution) |
+| The space's creator is the realistic receiver | R03 | by design the mover is never his own beneficiary; noted |
+| Loose ball, possession tagging, goal kick | R28, R29, R03 | data |
+| Short window / quick decision | R02, R12 | kept as is |
+
+These go into **v11**: `on_pitch` changes scoring; the room and against-the-run rules change the saved suggestions.
+**Aerial possessions in set-piece windows (`SET_PIECE_REAL_ONLY`, in `loader.py`).** While a corner, free kick or goal
+kick is in the air, SkillCorner tags possessions to players it flies over, so the window (which ends after
+`SET_PIECE_PASSES` more possessions) could end while the ball was still in the air. Now only real possessions count:
+the ball comes down to `AERIAL_MAX_Z_M` (1.8 m) or lower during it (tracking ball height), or it is a header
+(`real_possessions`). If a match's tracking has no ball height, every possession counts as before.
+`count_examples.py` reports how many fly-over possessions it found; 0 means the height isn't in the data.
+`scripts/show_aerial.py` lists the restarts with fly-overs (match, clock, restart type, the players it flew over and
+the ball's height, and the window before and now) in seconds; type a clock into the dashboard's clock box to watch one. The flags
+are set when the results load, so this takes effect on restart, rescore or not.
+
+Still open for later: a stricter run definition (counter-play dashes over runs with the flow).
+
 **Set 7 (v10).** 30 cases: real 96%, pulled 96%, opened space 96%, marked defenders 96%, missed 0%, contours 88%,
 suggestion 96%, contested call 95% (8 unsure). "Already there before the draw" is gone (only R27, a player simply out
 of position). Data issues: R26 (wrong team in possession), R30 (ball in the air, not in possession), R25 (tagging
@@ -737,7 +766,8 @@ cells inside the opened space's outermost contour (`ROOM_FRAC` 0.08 of its peak)
 control ≥ `ROOM_PC` 0.5) with no defender within `DEF_CLEAR_M` (3 m), one connected patch within `ROOM_R_MAX_M`
 (12 m); the largest patch touching `ROOM_REACH_M` (3 m) of the spot counts (`free_room`). Below `ROOM_MIN_M2` the
 suggestion is contested whatever the pass's chance (a lead pass, with its 10 m free run, never is). The dashboard
-draws its space with dashed lines and labels the star *tight · x m² free*; the star's details give the room.
+calls it *little free room*: its space is drawn with very thin dashed lines, hovering over the space says so, and the
+star's details give the room.
 `ROOM_MIN_M2` is fitted by `scripts/fit_room_threshold.py` (run by `run_all.py` after the pass model): for every
 credited movement whose team's next pass went into the space it opened, the room at the pass's target when it was
 played, and whether the team still had the ball 2 s after it arrived. The threshold is the room below which those

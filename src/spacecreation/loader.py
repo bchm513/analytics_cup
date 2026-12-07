@@ -110,9 +110,39 @@ SET_PIECES = ("corner", "free_kick", "goal_kick")   # restarts left out (add "th
 SET_PIECE_PASSES = 3      # ...until this many more possessions after the restart (the restart and two more; 2
                           #    until review set 4, which still found goal-kick plays)
 SET_PIECE_MAX_S = 20.0    # ...but never longer than this after the restart
+SET_PIECE_REAL_ONLY = True    # count only real possessions toward SET_PIECE_PASSES: while a kick is in the air,
+                              #    SkillCorner tags possessions to players it flies over (Ben, review set 4)
+AERIAL_MAX_Z_M = 1.8          # ...a possession is real if the ball comes down to this height (m) during it, or it is
+                              #    a header; one the ball only passes over doesn't count
 SET_PIECE_DEAD_MAX_S = 60.0   # the dead ball before the restart (players walking into position) is left out too,
                               #    from the end of the last possession, up to this long
 SETTLED_POSS_S = 3.0      # "settled possession": the team's spell on the ball lasts at least this long
+
+
+def real_possessions(mid: int, pp: pd.DataFrame) -> np.ndarray:
+    """Which possessions are real touches: the ball comes down to AERIAL_MAX_Z_M or lower at some point during it
+    (from the tracking's ball height), or SkillCorner marks it a header. When the ball's height isn't available
+    (no cached tracking, or no height in the data), every possession counts as real."""
+    ok = np.ones(len(pp), bool)
+    path = core.CACHE_DIR / f"{mid}_tracking.npz"
+    if not len(pp) or not path.exists():
+        return ok
+    try:
+        z = np.load(path, allow_pickle=True)
+        frames, bz = z["frames"], z["ball"][:, 2]
+    except Exception:
+        return ok
+    if not np.nanmax(np.nan_to_num(bz, nan=0.0)) > 0:          # no ball height in this match's data
+        return ok
+    head = pp["is_header"].fillna(False).astype(bool).to_numpy() if "is_header" in pp else np.zeros(len(pp), bool)
+    a = np.searchsorted(frames, pp.frame_start.to_numpy())
+    b = np.searchsorted(frames, pp.frame_end.to_numpy(), side="right")
+    for n, (i, j) in enumerate(zip(a, b)):
+        h = bz[i:max(j, i + 1)]
+        h = h[~np.isnan(h)]
+        if len(h) and h.min() > AERIAL_MAX_Z_M and not head[n]:
+            ok[n] = False
+    return ok
 
 
 def set_piece_windows(mid: int):
@@ -120,7 +150,8 @@ def set_piece_windows(mid: int):
     ball went dead, tagged by SkillCorner as game_interruption_before on that possession, or as
     game_interruption_after on the one before it (some restarts carry only one of the two). The window runs from
     when the ball went dead (the end of the previous possession, at most SET_PIECE_DEAD_MAX_S before), so players
-    walking into position for a goal kick don't count, until possession has moved on SET_PIECE_PASSES more times or
+    walking into position for a goal kick don't count, until possession has moved on SET_PIECE_PASSES more times
+    (counting only real possessions, not players the ball flew over: see real_possessions) or
     the end of a set-play phase that started with it, whichever is later; at most SET_PIECE_MAX_S after the
     restart. The play that follows still counts."""
     try:
@@ -133,12 +164,14 @@ def set_piece_windows(mid: int):
     before = pp.game_interruption_before.astype(str).str.startswith(SET_PIECES).to_numpy()
     after = (pp.game_interruption_after.astype(str).str.startswith(SET_PIECES).shift(1, fill_value=False).to_numpy()
              if "game_interruption_after" in pp else np.zeros(len(pp), bool))
+    real = real_possessions(mid, pp) if SET_PIECE_REAL_ONLY else np.ones(len(pp), bool)
     out = []
     for k in np.flatnonzero(before | after):
         f0 = int(pp.frame_start.iat[k])
         dead = int(pp.frame_end.iat[k - 1]) if k > 0 else f0 - 20      # when the ball went dead
         a0 = max(min(dead, f0 - 20), f0 - int(SET_PIECE_DEAD_MAX_S * 10))
-        nxt = k + SET_PIECE_PASSES
+        later = np.flatnonzero(real[k + 1:]) + k + 1                    # real possessions after the restart
+        nxt = int(later[SET_PIECE_PASSES - 1]) if len(later) >= SET_PIECE_PASSES else len(pp)
         f1 = int(pp.frame_start.iat[nxt]) if nxt < len(pp) else f0 + int(SET_PIECE_MAX_S * 10)
         sp = ph[(ph.team_in_possession_phase_type == "set_play") & (ph.frame_start <= f0 + 100) & (ph.frame_end >= f0)]
         if len(sp):

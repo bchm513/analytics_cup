@@ -64,6 +64,14 @@ def main():
     TP = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["match_id", "space"])
     tp_pool = TP[TP.space > review.MIN_SPACE] if len(TP) else TP
 
+    # set-piece windows count only real possessions (loader.real_possessions): how many were the ball flying over
+    n_pp = n_air = 0
+    for mid in R.match_id.unique():
+        ev = core.load_events(int(mid))
+        pp = ev[ev.event_type == "player_possession"].sort_values("frame_start").reset_index(drop=True)
+        real = loader.real_possessions(int(mid), pp)
+        n_pp, n_air = n_pp + len(pp), n_air + int((~real).sum())
+
     rows = [
         ("Movements scored", len(moves)),
         ("  off-ball", int((moves.kind == "off_ball").sum())),
@@ -75,10 +83,13 @@ def main():
         ("Reviewable movements (the review pool)", len(pool)),
         ("Team plays", len(TP)),
         ("Reviewable team plays (opened space)", len(tp_pool)),
+        ("Fly-over possessions (skipped in set-piece windows)", n_air),
     ]
     w = max(len(r[0]) for r in rows)
     for lab, v in rows:
         print(f"{lab:<{w}}  {v:>8,}")
+    if n_pp and not n_air:
+        print("  (none found: the tracking may have no ball height, so every possession counts as real)")
 
     total = len(pool) + len(tp_pool)
     print(f"\nReview pool, movements + team plays: {total:,}")

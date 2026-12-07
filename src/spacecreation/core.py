@@ -90,7 +90,7 @@ MIN_SEP = 4.0
 
 OCCUPIED_R = 5.0
 
-PIPELINE_VERSION = "v10"
+PIPELINE_VERSION = "v11"
 
 ABNORMAL_MIN_M = 3.0
 
@@ -733,6 +733,14 @@ def keeper_mask(ctx: MatchContext, st: dict) -> np.ndarray:
 def coarse_sample(ctx: MatchContext, m: np.ndarray) -> np.ndarray:
     return m[ctx.grid.cell(ctx.coarse.points)]
 
+PITCH_HALF_W = 34.0
+
+def on_pitch(xy):
+    """Keep expected spots on the pitch: an offset carried from the start can otherwise push one past a line
+    (review set 8, R22)."""
+    lim = np.array([52.5, PITCH_HALF_W])
+    return np.clip(xy, -lim, lim)
+
 def start_offset(ctx, cols, a, team):
     """Each defender's offset from his expected spot when the movement began (attacking frame), capped at
     OFFSET_CARRY_MAX_M; zero when EXPECTED_FROM_START is off or the spot is unknown. Added to the expected spot at
@@ -755,7 +763,7 @@ def expected_from_start(ctx, cols, i, team, a, st=None):
     trk = ctx.trk
     st = st or frame_state(trk, i, team)
     E = ctx.expected(cols, "out", st["ball"], trk.phase[i], st["pos"]) if len(cols) else np.zeros((0, 2))
-    return E + start_offset(ctx, cols, a, team) if len(cols) else E
+    return on_pitch(E + start_offset(ctx, cols, a, team)) if len(cols) else E
 
 def score_run(ctx: MatchContext, run) -> dict:
     trk, pts = ctx.trk, ctx.grid.points
@@ -767,7 +775,7 @@ def score_run(ctx: MatchContext, run) -> dict:
     P, V, ball = st["pos"], st["vel"], st["ball"]
     E_shape = ctx.expected(dfn, "out", ball, trk.phase[e], P)     # the team's shape, for the baseline below
     # Where each defender would have been: his expected spot, carrying the offset he already had at the start
-    E = E_shape + start_offset(ctx, dfn, a, run.team_id)
+    E = on_pitch(E_shape + start_offset(ctx, dfn, a, run.team_id))
 
     # Which defenders did the run drag?
     s = st["sign"]
@@ -1544,6 +1552,8 @@ def pass_long_risk(dist):
     LONG_PASS_RISK at PASS_LONG_M + PASS_LONG_SPAN_M."""
     return LONG_PASS_RISK * np.clip((np.asarray(dist, float) - PASS_LONG_M) / PASS_LONG_SPAN_M, 0, 1)
 
+PASSER_TURN_CONTEST_DEG = 120.0
+
 def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     """How hard is it to get the ball to `spot` for teammate r_col right now? The whole pass, not just the race:
       lane   the pass's path: the best margin any defender has to reach a point on it before the ball
@@ -1609,11 +1619,13 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
         contested = bool(p_ok < PASS_OPEN_P)
     else:
         contested = bool(p_lane > LANE_CONTEST_P or spot_margin < -SPOT_MARGIN_S)
+    against_run = bool(p_ang >= PASSER_TURN_CONTEST_DEG)       # p_ang is 0 unless the passer is running (> 2 m/s)
+    contested = contested or against_run
     return dict(lane=round(p_lane, 3), spot=round(p_spot, 3), lane_defenders=in_lane, passer_turn_deg=round(p_ang),
                 lane_margin=round(lane_margin, 2), spot_margin=round(spot_margin, 2), pass_m=round(dist, 1),
                 t_ball=round(t_ball, 2), t_run=round(t_run, 2), t_def=round(t_def, 2), turn_deg=round(ang),
                 lane_cut=bool(p_lane > LANE_CONTEST_P), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
-                p_success=round(p_ok, 3), model=PASS_MODEL is not None,
+                p_success=round(p_ok, 3), model=PASS_MODEL is not None, against_run=against_run,
                 features={k: round(float(feats[k]), 3) for k in PASS_FEATURES}, contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
@@ -2305,7 +2317,7 @@ def team_scene(ctx, tp, i, with_created=True):
     exp = ctx.expected(drag_cols, "out", ball, trk.phase[i], P) if drag_cols else np.zeros((0, 2))
     # ...carrying each one's offset from when the first movement that pulled him began (see start_offset)
     for n, k in enumerate(drag_cols):
-        exp[n] += start_offset(ctx, [k], since[int(trk.player_ids[k])], team)[0]
+        exp[n] = on_pitch(exp[n] + start_offset(ctx, [k], since[int(trk.player_ids[k])], team)[0])
     others = np.array([k for k in st["att"] if int(trk.player_ids[k]) not in movers])
     pc = pitch_control(P[others], V[others], P[st["dfn"]], V[st["dfn"]], ball, g.points) if len(others) \
         else np.zeros(len(g.points))

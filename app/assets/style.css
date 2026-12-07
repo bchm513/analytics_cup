@@ -195,3 +195,5 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .play-notice { margin: 4px 0 8px; padding: 8px 12px; border-left: 3px solid #b45309; background: #fdf6ec;
   border-radius: 6px; font-size: 13px; color: #4a3a22; }
 .play-notice p { margin: 0; }
+
+.match-id { font-size: 0.75em; color: #8a8f8b; margin-left: 6px; font-variant-numeric: tabular-nums; }
