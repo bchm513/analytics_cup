@@ -76,7 +76,7 @@ def main():
         ("Movements scored", len(moves)),
         ("  off-ball", int((moves.kind == "off_ball").sum())),
         ("  carries", int((moves.kind == "carry").sum())),
-        ("  during a set-piece restart (left out)", int(set_piece.sum())),
+        ("  during a set piece or long keeper kick (left out)", int(set_piece.sum())),
         ("  in unsettled possession (left out)", int((unsettled & ~set_piece).sum())),
         ("Pulled a defender", int(pulled.sum())),
         ("Pulled a defender and opened space", int((pulled & space).sum())),

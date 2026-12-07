@@ -1554,6 +1554,19 @@ LEAD_STEP_M = 1.0
 
 LEAD_MIN_P = 0.5
 
+CHOICE_MODEL = None
+
+PLAYED_MIN_P = 0.20
+
+CHOICE_MIN_AUC = 0.60
+
+def pass_played(feats: dict) -> float:
+    """Chance a player would choose a pass with these features among his options (NaN without the model)."""
+    if CHOICE_MODEL is None:
+        return float("nan")
+    X = pd.DataFrame([{k: feats[k] for k in PASS_FEATURES}])
+    return float(np.clip(CHOICE_MODEL.predict(X)[0], 0.0, 1.0))
+
 def pass_success(feats: dict) -> float:
     """Chance a pass with these features succeeds: the fitted PASS_MODEL, or a stand-in from the lane and spot."""
     if PASS_MODEL is not None:
@@ -1634,12 +1647,16 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     else:
         contested = bool(p_lane > LANE_CONTEST_P or spot_margin < -SPOT_MARGIN_S)
     against_run = bool(p_ang >= PASSER_TURN_CONTEST_DEG)       # p_ang is 0 unless the passer is running (> 2 m/s)
-    contested = contested or against_run
+    p_played = pass_played(feats)
+    rare = bool(p_played == p_played and p_played < PLAYED_MIN_P   # players rarely try a pass like this
+                and CHOICE_AUC == CHOICE_AUC and CHOICE_AUC >= CHOICE_MIN_AUC)
+    contested = contested or against_run or rare
     return dict(lane=round(p_lane, 3), spot=round(p_spot, 3), lane_defenders=in_lane, passer_turn_deg=round(p_ang),
                 lane_margin=round(lane_margin, 2), spot_margin=round(spot_margin, 2), pass_m=round(dist, 1),
                 t_ball=round(t_ball, 2), t_run=round(t_run, 2), t_def=round(t_def, 2), turn_deg=round(ang),
                 lane_cut=bool(p_lane > LANE_CONTEST_P), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
                 p_success=round(p_ok, 3), model=PASS_MODEL is not None, against_run=against_run,
+                p_played=None if p_played != p_played else round(p_played, 3), rare=rare,
                 features={k: round(float(feats[k]), 3) for k in PASS_FEATURES}, contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
@@ -1801,7 +1818,8 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
         pocket_quality.append(dict(col=int(att[r]), player_id=int(trk.player_ids[att[r]]), cell=int(c),
                                    p=round(float(prisk(r, c)["p_success"]), 3), room_m2=round(room_c(c), 0),
                                    keep=round(keep_chance(room_c(c)), 3), tight=bool(room_c(c) < ROOM_MIN_M2),
-                                   free_now_m2=round(free_now_c(c), 0),
+                                   free_now_m2=round(free_now_c(c), 0), rare=bool(prisk(r, c).get("rare")),
+                                   played=prisk(r, c).get("p_played"),
                                    value=value, worth=value * q))
     if pocket_quality:
         top_cell = int(ctx.grid.cell(np.array([ranking.iloc[0].tx, ranking.iloc[0].ty]))[0])
@@ -1878,6 +1896,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                                       ease=float(ease[r, c]),
                                       contested=is_contested(r, c) or room < ROOM_MIN_M2,
                                       risk=dict(risk[(r, c)], room_m2=round(room, 0), tight=room < ROOM_MIN_M2,
+                                                keep=round(keep_chance(room), 3), free_now_m2=round(free_now_c(c), 0),
                                                 room_min=round(ROOM_MIN_M2, 0)),
                                       score=float(sub[r, c]), pocket_share=float(opened[m].sum() / tot),
                                       cx=float((opened[m] * pts[m, 0]).sum() / opened[m].sum()),

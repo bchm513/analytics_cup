@@ -278,8 +278,11 @@ def model_call(case) -> str:
     if sp <= MIN_SPACE:
         return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}**, but **no usable space** in the "
                 "opponent's half, so there are no contours or suggestion.")
-    return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}** and **{sp:.3f}** of space in the "
-            "opponent's half (contours, pulled-defender circles and the suggestion are on the pitch).")
+    return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}** and **{sp:.3f} xT·m²** of space in "
+            "the opponent's half (contours, pulled-defender circles and the suggestion are on the pitch). xT·m² = "
+            "square meters of space opened, each counted by its xThreat: "
+            f"{sp:.3f} is like about {sp / 0.01:,.1f} m² at a midfield value (xT 0.01) or {sp / 0.1:,.2f} m² near the "
+            "edge of the box (xT 0.1).")
 
 
 def cases(core, name: str) -> pd.DataFrame:

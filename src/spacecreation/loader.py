@@ -112,6 +112,9 @@ SET_PIECE_PASSES = 3      # ...until this many more possessions after the restar
 SET_PIECE_MAX_S = 20.0    # ...but never longer than this after the restart
 SET_PIECE_REAL_ONLY = True    # count only real possessions toward SET_PIECE_PASSES: while a kick is in the air,
                               #    SkillCorner tags possessions to players it flies over (Ben, review set 4)
+KEEPER_KICKS_AS_SET_PIECE = True   # a long keeper kick from open play (a punt or kick after a catch) plays like a goal
+                                   #    kick: same window, left out the same way (review set 9, R10; ~2.6% of the pool)
+KEEPER_LONG_M = 35.0               # ...a keeper's pass this long, or tagged "long" by SkillCorner
 AERIAL_MAX_Z_M = 1.8          # ...a possession is real if the ball comes down to this height (m) during it, or it is
                               #    a header; one the ball only passes over doesn't count
 SET_PIECE_DEAD_MAX_S = 60.0   # the dead ball before the restart (players walking into position) is left out too,
@@ -177,6 +180,35 @@ def set_piece_windows(mid: int):
         if len(sp):
             f1 = max(f1, int(sp.frame_end.max()))
         out.append((a0, min(f1, f0 + int(SET_PIECE_MAX_S * 10))))
+    if KEEPER_KICKS_AS_SET_PIECE:
+        out += [(f0, f1) for f0, f1, *_ in keeper_kick_windows(mid, pp, real)]
+    return out
+
+
+def keeper_kick_windows(mid: int, pp: pd.DataFrame | None = None, real: np.ndarray | None = None):
+    """(frame_start, frame_end, team_id, pass_m) for each long keeper kick from open play: a keeper's possession that
+    ends in a pass of at least KEEPER_LONG_M (or tagged long) and isn't a set-piece restart. The window runs from his
+    possession until SET_PIECE_PASSES real touches later, at most SET_PIECE_MAX_S, as for set pieces."""
+    if pp is None:
+        ev = core.load_events(mid)
+        pp = ev[ev.event_type == "player_possession"].sort_values("frame_start").reset_index(drop=True)
+    if not len(pp) or "player_position" not in pp:
+        return []
+    real = real if real is not None else real_possessions(mid, pp)
+    gk = pp.player_position.astype(str).eq("GK")
+    dist = pp.pass_distance if "pass_distance" in pp else pd.Series(np.nan, pp.index)
+    rng = pp.pass_range.astype(str) if "pass_range" in pp else pd.Series("", pp.index)
+    long_pass = pp.end_type.astype(str).eq("pass") & (rng.eq("long") | (dist.fillna(0) >= KEEPER_LONG_M))
+    restart = (pp.game_interruption_before.astype(str).str.startswith(SET_PIECES)
+               if "game_interruption_before" in pp else pd.Series(False, pp.index))
+    out = []
+    for k in np.flatnonzero((gk & long_pass & ~restart).to_numpy()):
+        f0 = int(pp.frame_start.iat[k])
+        later = np.flatnonzero(real[k + 1:]) + k + 1
+        nxt = int(later[SET_PIECE_PASSES - 1]) if len(later) >= SET_PIECE_PASSES else len(pp)
+        f1 = int(pp.frame_start.iat[nxt]) if nxt < len(pp) else f0 + int(SET_PIECE_MAX_S * 10)
+        out.append((f0, min(f1, f0 + int(SET_PIECE_MAX_S * 10)), int(pp.team_id.iat[k]),
+                    float(dist.iat[k]) if pd.notna(dist.iat[k]) else np.nan))
     return out
 
 
@@ -232,6 +264,26 @@ def play_flags(runs: pd.DataFrame) -> pd.DataFrame:
 PASS_MODEL_FILE = "pass_model.pkl"
 
 
+class SmoothCalibrator:
+    """Maps a model's raw chance onto real outcomes with a smooth, increasing curve (logistic on the log-odds, as in
+    Platt scaling). An isotonic fit is a staircase: every raw chance on one step gets the same number, so different
+    runners showed identical percentages. Fitted by scripts/fit_pass_model.py."""
+
+    def fit(self, p, y):
+        from sklearn.linear_model import LogisticRegression
+        x = self._logit(p)
+        self.lr = LogisticRegression(C=1e6).fit(x[:, None], np.asarray(y, int))
+        return self
+
+    @staticmethod
+    def _logit(p):
+        p = np.clip(np.asarray(p, float), 1e-4, 1 - 1e-4)
+        return np.log(p / (1 - p))
+
+    def predict(self, p):
+        return self.lr.predict_proba(self._logit(p)[:, None])[:, 1]
+
+
 class CalibratedPassModel:
     """The fitted trees followed by their calibration to real pass outcomes (both from scripts/fit_pass_model.py)."""
 
@@ -240,6 +292,17 @@ class CalibratedPassModel:
 
     def predict(self, X):
         p = self.model.predict(X)
+        return self.calibrator.predict(p) if self.calibrator is not None else p
+
+
+class CalibratedChoiceModel:
+    """The played model (how often a player picks a pass like this) followed by its calibration."""
+
+    def __init__(self, model, calibrator=None):
+        self.model, self.calibrator = model, calibrator
+
+    def predict(self, X):
+        p = self.model.predict_proba(X)[:, 1]
         return self.calibrator.predict(p) if self.calibrator is not None else p
 
 
@@ -252,6 +315,9 @@ def load_pass_model(root: Path, out: Path):
             try:
                 with open(f, "rb") as fh:
                     m = pickle.load(fh)
+                core.CHOICE_MODEL = (CalibratedChoiceModel(m["choice_model"], m.get("choice_calibrator"))
+                                     if m.get("choice_model") is not None else None)
+                core.CHOICE_AUC = float(m.get("choice_auc", float("nan")))
                 return CalibratedPassModel(m["model"], m.get("calibrator"))
             except Exception as e:                          # an unreadable file: say so and carry on without it
                 print(f"Couldn't load {f} ({e}); using the stand-in pass model.")
@@ -308,6 +374,72 @@ def merge_usable(runs: pd.DataFrame, out: Path) -> pd.DataFrame:
     return runs.join(U, how="left")
 
 
+STARTUP_CACHE = True      # keep everything init loads in one file, so later starts read it back in seconds
+_STARTUP_ATTRS = ("match_ids", "events_all", "metas", "phases_all", "players_all", "team_names", "mins",
+                  "value_surface", "ep", "RUNS", "PASSES")
+_FLAG_SETTINGS = ("SET_PIECES", "SET_PIECE_PASSES", "SET_PIECE_MAX_S", "SET_PIECE_DEAD_MAX_S", "SET_PIECE_REAL_ONLY",
+                  "AERIAL_MAX_Z_M", "KEEPER_KICKS_AS_SET_PIECE", "KEEPER_LONG_M", "SETTLED_POSS_S", "USABLE_FILE")
+
+
+def _startup_key(mids, out):
+    """Everything the loaded state depends on: the version, the matches, every input file's time stamp, this file's
+    and core.py's (code changes) and the set-piece settings. Any change means a fresh load."""
+    import hashlib
+    files = [out / "runs_enriched.pkl", out / "runs_full.pkl", out / "passes.csv", out / USABLE_FILE,
+             core.CACHE_DIR / "expected_positions.pkl", Path(__file__), Path(core.__file__)]
+    for m in mids:
+        d = core.DATA_DIR / "matches" / str(m)
+        files += sorted(d.iterdir()) if d.is_dir() else []
+        files.append(core.CACHE_DIR / f"{m}_tracking.npz")
+    stamps = [(str(f), f.stat().st_mtime_ns) for f in files if f.exists()]
+    settings = [(k, repr(globals()[k])) for k in _FLAG_SETTINGS]
+    raw = repr((core.PIPELINE_VERSION, [int(m) for m in mids], stamps, settings))
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def _startup_load(path):
+    import pickle
+    try:
+        with open(path, "rb") as fh:
+            state = pickle.load(fh)
+        for k in _STARTUP_ATTRS:
+            setattr(core, k, state[k])
+        return True
+    except Exception as e:                                  # an old or broken file: load from scratch
+        print(f"Start-up cache skipped ({e!r}).")
+        return False
+
+
+def _startup_save(path):
+    import pickle
+    try:
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "wb") as fh:
+            pickle.dump({k: getattr(core, k) for k in _STARTUP_ATTRS}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.replace(path)
+        olds = sorted(path.parent.glob("startup_*.pkl"), key=lambda f: f.stat().st_mtime, reverse=True)
+        for f in olds[2:]:                                  # keep the two newest (some scripts use other settings)
+            f.unlink(missing_ok=True)
+    except Exception as e:                                  # caching is a nice-to-have
+        print(f"Start-up cache not saved ({e!r}).")
+
+
+def _memo_events():
+    """Read each match's events once per session (they were parsed three times on every start)."""
+    f = core.load_events
+    if getattr(f, "_memo", False):
+        return
+    seen = {}
+
+    def load_events(mid):
+        mid = int(mid)
+        if mid not in seen:
+            seen[mid] = f(mid)
+        return seen[mid]
+    load_events._memo = True
+    core.load_events = load_events
+
+
 def init(root, match_ids=None, verbose=True):
     root = Path(root).resolve()
     quick = os.environ.get("SPACECREATION_QUICK", "") == "1"   # quick mode: pose matches, separate folders
@@ -326,6 +458,15 @@ def init(root, match_ids=None, verbose=True):
         raise FileNotFoundError(f"No SkillCorner data at {core.DATA_DIR}")
 
     mids = list(match_ids) if match_ids else core.list_matches()
+    _memo_events()
+    out = core.OUT_DIR
+    cache_file = core.CACHE_DIR / f"startup_{_startup_key(mids, out)}.pkl" if STARTUP_CACHE else None
+    if cache_file is not None and cache_file.exists() and _startup_load(cache_file):
+        check_version(out)
+        if verbose:
+            print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements, {len(core.PASSES):,} passes "
+                  f"(start-up cache)")
+        return core
     core.match_ids = mids
     core.events_all = pd.concat([core.load_events(m) for m in mids], ignore_index=True)
     core.metas = {m: core.load_meta(m, core.events_all[core.events_all.match_id == m]) for m in mids}
@@ -353,6 +494,8 @@ def init(root, match_ids=None, verbose=True):
         core.RUNS = play_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
     core.RUNS = merge_usable(core.RUNS, out)
+    if cache_file is not None:
+        _startup_save(cache_file)
     if verbose:
         print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements ({runs_path.name}), "
               f"{len(core.PASSES):,} passes")

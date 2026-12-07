@@ -111,6 +111,34 @@ def make_model(features):
                                          random_state=0)
 
 
+def make_choice_model(features):
+    """How often a player picks an option like this one (SkillCorner's `targeted` flag on its passing options)."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    return HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=31, min_samples_leaf=40,
+                                          l2_regularization=1.0, monotonic_cst=[MONO.get(f, 0) for f in features],
+                                          random_state=0)
+
+
+def fit_choice(O, F, k):
+    """The 'played' model: fitted to which of SkillCorner's passing options was the one played, cross-fitted by match
+    (for the report and the calibration), then refitted on everything. Returns (model, calibrator, report rows)."""
+    from sklearn.isotonic import IsotonicRegression
+    from sklearn.model_selection import GroupKFold
+    y = O.targeted.astype(int).to_numpy()
+    oof = np.full(len(O), np.nan)
+    groups = O.match_id.to_numpy()
+    for tr, te in GroupKFold(n_splits=k).split(O, groups=groups):
+        m = make_choice_model(F).fit(O[F].iloc[tr], y[tr])
+        oof[te] = m.predict_proba(O[F].iloc[te])[:, 1]
+    cal = loader.SmoothCalibrator().fit(oof, y)          # smooth: no staircase of identical percentages
+    p = cal.predict(oof)
+    model = make_choice_model(F).fit(O[F], y)
+    bins = pd.cut(p, [0, 0.1, 0.15, 0.2, 0.3, 0.45, 0.6, 1.0])
+    tab = pd.DataFrame({"p": p, "y": y}).groupby(bins, observed=True).agg(options=("y", "size"), predicted=("p", "mean"),
+                                                                        played=("y", "mean"))
+    return model, cal, dict(auc=auc(y, oof), base=float(y.mean()), table=tab, p=p, y=y)
+
+
 def auc(y, p):
     from sklearn.metrics import roc_auc_score
     y, p = np.asarray(y, bool), np.asarray(p, float)
@@ -158,20 +186,28 @@ def main():
     # calibrated numbers below are also out of sample.
     from sklearn.isotonic import IsotonicRegression
 
-    def calibrator():
+    def calibrator():          # smooth (logistic on the log-odds); isotonic is kept below only for comparison
+        return loader.SmoothCalibrator()
+
+    def iso_calibrator():
         return IsotonicRegression(y_min=0.01, y_max=0.99, out_of_bounds="clip")
 
     PS["pred_raw"] = PS.pred
     PS["pred"] = np.nan
+    PS["pred_iso"] = np.nan
     pm = PS.match_id.to_numpy()
     for tr, te in GroupKFold(n_splits=min(5, len(np.unique(pm)))).split(PS, groups=pm):
-        cal_k = calibrator().fit(PS.pred_raw.iloc[tr], PS.completed.iloc[tr].astype(float))
+        cal_k = calibrator().fit(PS.pred_raw.iloc[tr], PS.completed.astype(int).iloc[tr])
+        iso_k = iso_calibrator().fit(PS.pred_raw.iloc[tr], PS.completed.iloc[tr].astype(float))
+        PS.loc[PS.index[te], "pred_iso"] = iso_k.predict(PS.pred_raw.iloc[te])
         PS.loc[PS.index[te], "pred"] = cal_k.predict(PS.pred_raw.iloc[te])
 
     mae = float((O.pred - O.y).abs().mean())
     r2 = float(1 - ((O.pred - O.y) ** 2).sum() / ((O.y - O.y.mean()) ** 2).sum())
     rows = [("This model, calibrated (held-out matches)", auc(PS.completed, PS.pred),
              float(((PS.pred - PS.completed) ** 2).mean())),
+            ("  (with the earlier isotonic calibration)", auc(PS.completed, PS.pred_iso),
+             float(((PS.pred_iso - PS.completed) ** 2).mean())),
             ("This model before calibration", auc(PS.completed, PS.pred_raw),
              float(((PS.pred_raw - PS.completed) ** 2).mean())),
             ("SkillCorner xpass (same passes)", auc(PS.completed, PS.skillcorner),
@@ -186,12 +222,19 @@ def main():
                              completed_above=float(PS.completed[PS.pred >= t].mean()) if (PS.pred >= t).any() else np.nan)
                         for t in (0.6, 0.65, 0.7, 0.75, 0.8, 0.85)])
 
+    # ---- the "played" model: how often a pass like this is the one a player chooses (review set 9)
+    print("Fitting the played model...", flush=True)
+    choice, choice_cal, CH = fit_choice(O, F, k)
+    # the completion of options played, by how rarely a pass like that is played (are rare ones harder?)
+    O["played_p"] = CH["p"]
+
     # ---- the model to keep: all matches
     model = make_model(F).fit(O[F], O.y.clip(0, 1))
-    final_cal = calibrator().fit(PS.pred_raw, PS.completed.astype(float))
+    final_cal = calibrator().fit(PS.pred_raw, PS.completed.astype(int))
     out = core.OUT_DIR
     out.mkdir(parents=True, exist_ok=True)
-    meta = dict(model=model, calibrator=final_cal, features=F, matches=len(core.match_ids), options=len(O), passes=len(PS),
+    meta = dict(model=model, calibrator=final_cal, choice_model=choice, choice_calibrator=choice_cal,
+                choice_auc=CH["auc"], features=F, matches=len(core.match_ids), options=len(O), passes=len(PS),
                 quick=a.quick, auc=rows[0][1], mae_vs_skillcorner=mae, fitted=time.strftime("%Y-%m-%d %H:%M"))
     with open(out / "pass_model.pkl", "wb") as fh:
         pickle.dump(meta, fh)
@@ -211,6 +254,20 @@ def main():
            "| threshold | real passes below | completed below | completed above |", "|---|---|---|---|"]
     md += [f"| {r.threshold:.2f} | {r.share_below:.0%} | {r.completed_below:.0%} | {r.completed_above:.0%} |"
            for r in thr.itertuples()]
+    md += ["", "## Played model", "",
+           f"How often a player picks an option like this: fitted to which of SkillCorner's {len(O):,} passing options "
+           f"was the one played ({CH['base']:.1%} of options were), with the same features, cross-fitted by match "
+           f"and calibrated. AUC {CH['auc']:.3f} (held-out matches) at telling the played option from the others"
+           f"{'' if CH['auc'] >= core.CHOICE_MIN_AUC else f' (below {core.CHOICE_MIN_AUC}: shown in the dashboard, but it marks nothing as rarely tried)'}.", "",
+           "| predicted played | options | mean predicted | played | SkillCorner xpass |", "|---|---|---|---|---|"]
+    for iv, r in CH["table"].iterrows():
+        xs = O.y[(O.played_p >= iv.left) & (O.played_p < iv.right)].mean()
+        md.append(f"| {iv} | {int(r.options):,} | {r.predicted:.1%} | {r.played:.1%} | {xs:.1%} |")
+    md += ["", "Choosing `PLAYED_MIN_P` (a suggestion that players rarely try reads as contested):", "",
+           "| threshold | options below | played below | SkillCorner xpass below |", "|---|---|---|---|"]
+    for t in (0.10, 0.15, 0.20, 0.25):
+        b = O.played_p < t
+        md.append(f"| {t:.2f} | {b.mean():.1%} | {O.targeted[b].mean():.1%} | {O.y[b].mean():.1%} |")
     (out / "pass_model_report.md").write_text("\n".join(md) + "\n")
 
     try:

@@ -14,14 +14,92 @@ function roomLabel(r) {
   return (r.free_now_m2 || 0) >= LONG_RUN_FREE_M2 ? "Long run onto it" : "Little free room";
 }
 
-// "pass-success model" links in the details box open the About section
+// hover over a star or the space: two lines for the runner it belongs to
+function hoverLines(q) {
+  let t = `similar passes reach ${q.name || "him"} ${pct1(q.p)} of the time`;
+  if (q.played !== undefined && q.played !== null) t += `<br>similar passes are attempted ${pct1(q.played)} of the time`;
+  return t;
+}
+function qOf(b) {
+  const r = (b && b.risk) || {};
+  return {p: r.p_success, played: r.p_played, tight: !!(r.tight || r.rare), name: b && b.name, pid: b && b.pid};
+}
+
+// Links in the details open the About section at the right item and flash it
 document.addEventListener("click", e => {
-  const a = e.target.closest && e.target.closest('a[href="#about"]');
+  const a = e.target.closest && e.target.closest('a[href^="#about"]');
   if (!a) return;
   e.preventDefault();
   const d = document.getElementById("about");
-  if (d) { d.open = true; d.scrollIntoView({behavior: "smooth", block: "start"}); }
+  if (!d) return;
+  d.open = true;
+  const id = a.getAttribute("href").slice(1);
+  const item = document.getElementById(id) || d;
+  item.scrollIntoView({behavior: "smooth", block: "center"});
+  item.classList.remove("flash"); void item.offsetWidth; item.classList.add("flash");
+  setTimeout(() => item.classList.remove("flash"), 2200);
 });
+
+// A name in "Where teammates should go": select that runner (his arrow and star, the hover follows him); the same
+// name again goes back to the best runner
+document.addEventListener("click", e => {
+  const a = e.target.closest && e.target.closest("a.ben-pick");
+  if (!a) return;
+  e.preventDefault();
+  const pid = Number(a.dataset.pid), st = window._spaceSel || {};
+  const sp = window.dash_clientside && window.dash_clientside.set_props;
+  if (!sp) return;
+  if (st.exp === pid) { sp("selected", {data: null}); sp("expanded", {data: null}); return; }
+  sp("selected", {data: pid === st.top ? null : pid});
+  sp("expanded", {data: pid});
+});
+
+// The details for one runner (shown under his row in the table)
+function detailsHtml(b, areaM2) {
+  const r = b.risk || {};
+  const pct = pct1;
+  const model = r.p_success !== undefined && r.model !== false;
+  const lab = roomLabel(r);
+  const has = v => v !== undefined && v !== null;
+  const m = v => (!has(v) || Math.abs(v) > 50) ? "–" : `${v > 0 ? "+" : ""}${v} s`;
+  const li = [];
+  const head = b.other ? `<b>${b.name}</b>: best runner into another pocket of opened space` +
+                         (has(b.pocket) ? ` (${pct(b.pocket)} of it)` : "")
+                       : `<b>${b.name}</b>: ` + (b.isTop ? "the best projected runner" : "another option") +
+                         (has(b.share) ? ` (${pct(b.share)} of the usable space)` : "");
+  if (r.lead) li.push(`<b>Lead pass</b>: played ${r.lead_m} m ahead toward goal for him to run onto ` +
+                      `(${r.clear_m} m of free run, a second clear of every defender)`);
+  if (has(areaM2)) li.push(`Opened space here (inside the contours): about ${areaM2} m²`);
+  if (lab === "Long run onto it") li.push(`<b>Long run onto it</b>: about ${r.free_now_m2} m² around the spot is free ` +
+      `of defenders now, but they get there before he can${has(r.t_run) ? ` (he needs ${r.t_run} s)` : ""}`);
+  else if (lab) li.push(`<b>Little free room</b>: about ${r.room_m2} m² of free opened space around the spot ` +
+      `(a realistic pass needs at least ${r.room_min ?? "the fitted"} m²)`);
+  else if (has(r.room_m2)) li.push(`Free room around the spot: about ${r.room_m2} m²` +
+      (has(r.keep) ? ` (the team keeps the ball ~${pct(r.keep)} of the time with this much)` : ""));
+  if (model) li.push(`Similar passes reach him ${pct(r.p_success)} of the time ` +
+                     `(<a href="#about-pass-success-model">pass-success model</a>)`);
+  if (has(r.p_played)) li.push(`Similar passes are attempted ${pct(r.p_played)} of the time ` +
+                               `(<a href="#about-played-model">played model</a>)` + (r.rare ? ": rarely tried" : ""));
+  if (has(r.pass_m)) li.push(`Pass from the ball: ${r.pass_m} m, arriving in ${r.t_ball ?? "–"} s` +
+                             (r.passer_turn_deg > 45 ? ` (the passer has to turn ${r.passer_turn_deg}° to play it)` : ""));
+  if (has(r.t_run)) li.push(`${b.name} gets there in ${r.t_run} s` + (r.turn_deg ? ` (turning ${r.turn_deg}° from his run)` : ""));
+  if (has(r.t_def)) li.push(`Quickest defender to the spot: ${r.t_def} s`);
+  if (has(r.lane)) li.push(`Pass's path: ${r.lane_defenders ?? "–"} defender${r.lane_defenders === 1 ? "" : "s"} in the way; ` +
+                           `ball ahead of the nearest by ${m(r.lane_margin)} (chance it's cut out ${pct(r.lane)})`);
+  if (has(r.spot)) li.push(`Spot: receiver vs quickest defender ${m(r.spot_margin)} (chance he's beaten there ${pct(r.spot)})`);
+  if (has(b.first)) li.push(`Gets there before every defender: ${pct(b.first)}`);
+  const reaches = `Similar passes reach ${b.name} ${pct(r.p_success)} of the time`;
+  const big = t => `<mark>${t}</mark>`;
+  const verdict = r.against_run ? big("<b>Contested: against his run.</b>") + ` The passer has to turn ${r.passer_turn_deg}° ` +
+                                  "from where he is running to play it, so it is far harder than the numbers alone say."
+    : lab === "Long run onto it" ? big("<b>Contested: long run onto it.</b>") + ` ${reaches}, but defenders get to the space before he does.`
+    : lab ? big("<b>Contested: little free room.</b>") + ` ${reaches}, but there is too little room to receive it.`
+    : r.rare ? big("<b>Contested: rarely tried.</b>") + ` ${reaches} when they are played, but similar passes are ` +
+               `attempted ${pct(r.p_played)} of the time.`
+    : model ? big(b.contested ? "<b>Contested.</b>" : "<b>Open.</b>") + ` ${reaches}.`
+    : big(b.contested ? "<b>Contested.</b>" : "<b>Open.</b>");
+  return `<div class="ben-detail"><p>${head}</p><ul>${li.map(x => `<li>${x}</li>`).join("")}</ul><p>${verdict}</p></div>`;
+}
 
 // How open a suggested pass is, 0-100: the lower of "not cut out on the way" and "not beaten to the spot"
 function openScore(b) {
@@ -162,28 +240,64 @@ function baseLayout(shapes, anns) {
 
 const TABLE_ROWS = 5;
 
-function benTable(bens, f, data) {
-  // Always the same size, so the page never jumps: empty rows show a dash.
+// what a suggestion's pass amounts to, in one word or two (the same calls as the details)
+function statusOf(b) {
+  const r = (b && b.risk) || {};
+  const lab = roomLabel(r);
+  if (r.against_run) return ["Against his run", "bad"];
+  if (lab === "Long run onto it") return ["Long run", "bad"];
+  if (lab) return ["Little room", "bad"];
+  if (r.rare) return ["Rarely tried", "bad"];
+  if (b && b.contested) return ["Contested", "bad"];
+  return ["Open", "good"];
+}
+
+const BEN_COLS = [
+  ["#", ""], ["Teammate", "Click a name to show his arrow on the pitch; again for the best projected runner"],
+  ["Share", "His share of the usable space"], ["Time to reach", "Time to his best spot"],
+  ["First", "Chance he gets there before every defender"], ["Control", "Attacking pitch control at his spot"],
+  ["Pass reaches", "How often similar passes reach him (pass-success model)"],
+  ["Pass attempted", "How often similar passes are attempted (played model)"],
+  ["Free room", "Free opened space next to his spot (m²)"],
+  ["Possession held", "How often the team keeps the ball after a pass into that much room"],
+  ["Pass verdict", "Open, or why the pass is contested"]];
+
+function benTable(bens, f, data, chosen, expanded, areaOf) {
+  // Always the same size, so the page never jumps: empty rows show a dash. Names select a runner and open his details.
   const num = {};
   for (const p of (f && f.players) || []) num[p[0]] = p[4];
   const col = teamCols(data).att;
-  let t = "| # | Teammate | Share | To reach | Gets there first | Control there |\n|---|---|---|---|---|---|\n";
+  const topPid = bens && bens[0] ? bens[0].pid : null;
+  const has = v => v !== undefined && v !== null;
+  const cellsOf = (b, share) => {
+    const r = b.risk || {};
+    const [st, cls] = statusOf(b);
+    return `<td>${share}</td><td>${has(b.t) ? b.t.toFixed(1) + " s" : "–"}</td><td>${has(b.first) ? pct1(b.first) : "–"}</td>` +
+           `<td>${has(b.ctrl) ? pct1(b.ctrl) : "–"}</td>` +
+           `<td>${has(r.p_success) ? pct1(r.p_success) : "–"}</td><td>${has(r.p_played) ? pct1(r.p_played) : "–"}</td>` +
+           `<td>${has(r.room_m2) ? r.room_m2 + " m²" : "–"}</td><td>${has(r.keep) ? pct1(r.keep) : "–"}</td>` +
+           `<td><span class="pass-call ${cls}">${st}</span></td>`;
+  };
+  const row = (b, extra, share) => {
+    const isChosen = chosen && chosen.pid === b.pid;      // the runner shown on the pitch
+    return `<tr class="${isChosen ? "chosen" : ""}"><td>${num[b.pid] || ""}</td><td class="name">` +
+           `<a href="#" class="ben-pick" data-pid="${b.pid}" style="color:${col}">${b.name}</a>` +
+           `${extra}</td>${cellsOf(b, share)}</tr>`;
+  };
+  let t = `<table class="bentable"><thead><tr>` +
+          BEN_COLS.map(([h, tip]) => `<th${tip ? ` title="${tip}"` : ""}>${h}</th>`).join("") + `</tr></thead><tbody>`;
   for (let n = 0; n < TABLE_ROWS; n++) {
     const b = bens && bens[n];
-    t += b ? `| ${num[b.pid] || ""} | <span style="color:${col};font-weight:600">${b.name}</span>` +
-             `${b.contested ? ' <span class="contested">contested</span>' : ""} | ` +
-             `${pct1(b.share)} | ${b.t.toFixed(1)} s | ${pct1(b.first)} | ` +
-             `${pct1(b.ctrl)} |\n`
-           : "| | – | | | | |\n";
+    t += b ? row(b, "", pct1(b.share))
+           : `<tr><td></td><td>–</td>${"<td></td>".repeat(BEN_COLS.length - 2)}</tr>`;
   }
   for (const b of (f && f.pockets) || []) {
-    t += `| ${num[b.pid] || ""} | <span style="color:${col};font-weight:600">${b.name}</span> ` +
-         `<span class="pocket">other pocket</span>${b.contested ? ' <span class="contested">contested</span>' : ""} | ` +
-         `${pct1(b.pocket)} of the space | ${b.t.toFixed(1)} s | ${pct1(b.first)} | |\n`;
+    t += row(Object.assign({other: true}, b), ' <span class="pocket">other pocket</span>', `${pct1(b.pocket)} of space`);
   }
+  t += "</tbody></table>";
   if (f && f.poss_ok === false) {
-    t += "\n<p class='possnote'>Possession may be mis-tagged at this frame: a defender is closest to the ball. " +
-         "Suggestions follow SkillCorner's possession tag.</p>\n";
+    t += "<p class='possnote'>Possession may be mis-tagged at this frame: a defender is closest to the ball. " +
+         "Suggestions follow SkillCorner's possession tag.</p>";
   }
   return t;
 }
@@ -201,7 +315,7 @@ function swSvg(inner) { return `<svg width="26" height="16" viewBox="0 0 26 16">
 const LEGEND = [
   ["created", () => swContour(C.created), "<b>Usable space</b>: space the movement opened that a teammate can get to first, in the attacking team's color when the best pass into it is open and fading to gray as it gets contested; " +
    "each line is a level and the shading deepens where they are dense; the star marks the best spot for the teammate who gains most. Fainter lines: space opened that nobody can reach in time. " +
-   "Each pocket of space takes the color of the best pass into it; very thin dashed lines: little free room (or a long run onto it), so contested. Hover over the space for the pass, click it or the star for the details"],
+   "Each pocket of space takes the color of the best pass into it; very thin dashed lines: little free room, a long run onto it, or a pass players rarely try, so contested. Hover over the space for the pass; click it to go back to the best projected runner"],
   ["prime", () => swContour(C.prime), "<b>Prime space</b>: space that was both designed and actually open"],
   ["designed", () => swContour(C.designed), "<b>Designed space</b>: what the attack's shape opens, ignoring defenders"],
   ["pc", T => swSvg(`<path d="M2 12 Q8 2 13 8" fill="none" stroke="rgba(${rgbOf(T.att)},0.8)" stroke-width="1.4"/>` +
@@ -214,18 +328,16 @@ const LEGEND = [
    "<b>Mover to the defender he pulls</b>"],
   ["bens", () => swSvg(`<line x1="2" y1="12" x2="17" y2="6" stroke="${C.ben}" stroke-width="2" stroke-dasharray="4 2"/>` +
                        `<path d="M21 2 l1.5 3.6 3.5 .3 -2.7 2.4 .9 3.7 -3.2-2 -3.2 2 .9-3.7 -2.7-2.4 3.5-.3z" fill="${C.ben}"/>`),
-   "<b>Where a teammate should go</b>: arrow to his best spot in the opened space, in his team's color when the pass is open and fading to gray as it gets contested (dotted with a hollow star once it is); click a star for the numbers"],
+   "<b>Where a teammate should go</b>: arrow to his best spot in the opened space, in his team's color when the pass is open and fading to gray as it gets contested (dotted with a hollow star once it is). The best projected runner is shown; click a star, a player or a name in the table below to see another runner"],
   ["cover", () => swSvg(`<circle cx="13" cy="8" r="6.5" fill="none" stroke="${C.ben}" stroke-width="1.6" stroke-dasharray="2 2"/>`),
    "<b>Vacated spot</b>: green = still free, purple = overloaded, gray = covered again"],
   ["expected", T => swSvg(`<circle cx="13" cy="8" r="4" fill="none" stroke="${T.dfn}" stroke-width="1.2"/>`),
-   "<b>Every defender's expected spot</b>"],
-  ["reach", () => swContour(C.reach), "<b>Where the clicked attacker gets first</b>"]
+   "<b>Every defender's expected spot</b>"]
 ];
 
 function legendHtml(layers, items, sel, data) {
   const L = new Set((layers || []).concat(items || []));
   const T = teamCols(data);
-  if (sel) L.add("reach");
   let h = "";
   if (L.has("attackers") || L.has("defenders")) {
     h += `<span class="lg">${swSvg(`<circle cx="8" cy="8" r="5.5" fill="${T.att}"/><circle cx="19" cy="8" r="5.5" fill="${T.dfn}"/>`)}` +
@@ -248,7 +360,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       return base.concat([{if: {filter_query: `{id} = "${rows[active.row].id}"`}, backgroundColor: "rgba(31,42,36,0.07)",
                            fontWeight: 600}]);
     },
-    render: function (data, k, layers, items, vlayers, sel, reach, alpha, fill, blind) {
+    render: function (data, k, layers, items, vlayers, sel, expanded, alpha, fill, blind) {
       if (!data || !data.frames || !data.frames.length) {
         return [emptyFigure(), benTable(null), "", "Pick a play from the list, or go to a moment by its match clock."];
       }
@@ -261,6 +373,12 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
 
       const A = alpha == null ? 0.7 : alpha, F = (fill || []).includes("fill");
       const TC = teamCols(data);
+      // the runner shown: the best projected runner by default, or the one selected (a star, a player or a name)
+      const topB = (f.bens || [])[0];
+      const picked = sel !== null && sel !== undefined
+        ? [...(f.bens || []), ...(f.pockets || []).map(b => Object.assign({other: true}, b))].find(b => b.pid === sel) : null;
+      const chosen = picked || topB;
+      window._spaceSel = {sel: sel ?? null, exp: expanded ?? null, top: topB ? topB.pid : null};
       if (L.has("pc") && f.pc) traces.push(...controlContours(f.pc, g, A, false, TC.att, TC.dfn));   // lines only: a fill tints the whole pitch
       if (L.has("designed") && f.designed) traces.push(contour(f.designed, g, C.designed, [0.1, 0.15], A, F));
       const AREA = {total: 0, byPocket: {}, of: () => undefined};   // m² inside the contours (see below)
@@ -269,7 +387,9 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         if (data.has_usable === undefined) data.has_usable = data.frames.some(fr => fr.usable);
         // every space contour shares the suggestion's color: the attacking team's color when the best pass into the
         // space is open, fading toward gray as it gets contested (same scale as the arrow)
-        const top = (f.bens || [])[0];
+        // the contours always keep the default look (each pocket in the color of its best pass, the star's pocket in the
+        // best runner's); selecting another runner only changes what hovering over the space says
+        const top = topB;
         const uCol = rgbOf(top ? suggestColor(top, TC.att) : TC.att);
         const Au = A * passFade(top);                       // fainter when the pass into the space is unlikely
         // each pocket of opened space is drawn in the color of the best pass into it (review set 8): the team's
@@ -277,14 +397,25 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         // little free room. Space outside the pockets takes the main suggestion's style.
         const styleOf = q => {
           const pseudo = {risk: {p_success: q.p}, contested: false};
-          const tight = !!q.tight;
+          const tight = !!(q.tight || q.rare);           // too tight to receive, or a pass players rarely try
           return {col: rgbOf(suggestColor(pseudo, TC.att)), fade: passFade(pseudo), dash: tight ? "dash" : undefined,
                   wk: tight ? 0.35 : 1};
         };
-        const topQ = top && top.risk ? {p: top.risk.p_success, tight: top.risk.tight} : {p: undefined, tight: false};
+        const topQ = top && top.risk ? {p: top.risk.p_success, tight: !!(top.risk.tight || top.risk.rare)}
+                                     : {p: undefined, tight: false};
         const base = top ? {col: uCol, fade: passFade(top), dash: topQ.tight ? "dash" : undefined,
                             wk: topQ.tight ? 0.35 : 1} : {col: uCol, fade: 1, dash: undefined, wk: 1};
+        // a selected runner colors all the space with his pass; by default each pocket shows its own best pass, and the
+        // pocket holding the star always shows the star's runner
         const pq = f.pocket_q || [], po = f.pocket_of || "";
+        const pocketAt = (x, y) => {
+          if (!po.length) return 0;
+          const ix = Math.min(g.nx - 1, Math.max(0, Math.floor((x + 52.5) / (105 / g.nx))));
+          const iy = Math.min(g.ny - 1, Math.max(0, Math.floor((y + 34) / (68 / g.ny))));
+          return po.charCodeAt(iy * g.nx + ix) - 48;
+        };
+        const kStar = top ? pocketAt(top.x1, top.y1) : 0;
+        const qPocket = (q, n) => (n + 1 === kStar ? qOf(top) : q);
         const only = (arr, k) => arr.map((v, c) => ((po.charCodeAt(c) - 48) === k ? v : 0));
         const draw = (st, created, usable) => {
           const a = A * st.fade;
@@ -297,7 +428,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         };
         if (pq.length && po.length) {
           draw(base, f.created && only(f.created, 0), f.usable && only(f.usable, 0));
-          pq.forEach((q, n) => draw(styleOf(q), f.created && only(f.created, n + 1), f.usable && only(f.usable, n + 1)));
+          pq.forEach((q, n) => draw(styleOf(qPocket(q, n)), f.created && only(f.created, n + 1), f.usable && only(f.usable, n + 1)));
         } else {
           draw(base, f.created, f.usable);
         }
@@ -316,10 +447,9 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
             return Math.round(k > 0 ? (AREA.byPocket[k] || 0) : AREA.total);
           };
         }
-        const pct = v => (v === undefined || v === null) ? "–" : `${pct1(v)}`;
-        const tips = pq.length ? pq.map((q, n) => ({k: n + 1, q})) : (top ? [{k: -1, q: {p: topQ.p, tight: topQ.tight,
-                     room: top.risk && top.risk.room_m2, keep: top.risk && top.risk.keep, name: top.name, pid: top.pid,
-                     free_now: top.risk && top.risk.free_now_m2}}] : []);
+        // a selected runner: the whole space describes his pass; otherwise each pocket its own
+        const tips = picked ? [{k: -1, q: qOf(picked)}]
+          : pq.length ? pq.map((q, n) => ({k: n + 1, q: qPocket(q, n)})) : (top ? [{k: -1, q: qOf(top)}] : []);
         for (const {k, q} of tips) {
           if (!area) break;
           const xs = [], ys = [];
@@ -328,25 +458,14 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
             if (area[cc] / 100 >= 0.08 && (k < 0 || (po.charCodeAt(cc) - 48) === k)) { xs.push(g.xs[c]); ys.push(g.ys[r]); }
           }
           if (!xs.length) continue;
-          const txt = passLine(q.name || "the best runner", q.p);
-          // clicking the space opens the same details as its star: the matching suggestion, else what we know
-          const all = [...(f.bens || []), ...(f.pockets || [])];
-          const match = all.find(b => q.pid !== undefined && b.pid === q.pid) || (k < 0 ? (f.bens || [])[0] : null);
-          const bInfo = Object.assign({}, match || {name: q.name, share: q.share,
-                                       risk: {p_success: q.p, room_m2: q.room, keep: q.keep, tight: q.tight,
-                                              free_now_m2: q.free_now, model: true}},
-                                      {area_m2: Math.round(k > 0 ? (AREA.byPocket[k] || 0) : AREA.total)});
           const st = q.p !== undefined ? styleOf(q) : base;
-          traces.push({type: "scatter", mode: "markers", x: xs, y: ys, hoverinfo: "text", showlegend: false, hovertext: txt,
-                       customdata: xs.map(() => ["star", JSON.stringify(bInfo)]),
+          traces.push({type: "scatter", mode: "markers", x: xs, y: ys, hoverinfo: "text", showlegend: false,
+                       hovertext: hoverLines(q), customdata: xs.map(() => ["space"]),
                        hoverlabel: {bgcolor: "white", bordercolor: `rgb(${st.col})`, font: {color: "#222", size: 12}},
                        marker: {size: 9, opacity: 0, color: `rgb(${st.col})`}});
         }
       }
       if (L.has("prime") && f.prime) traces.push(contour(f.prime, g, C.prime, [0.15, 0.2], A, F, 1.8));
-      if (sel && reach && reach.pid === sel && reach.frames && reach.frames[k]) {
-        traces.push(contour(reach.frames[k], g, C.reach, [0.1, 0.2], A, F));
-      }
 
       // the movement's path so far
       // team plays: every mover's path so far
@@ -403,8 +522,10 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         traces.push({type: "scatter", mode: "markers", x: f.exp.map(e => e[1]), y: f.exp.map(e => e[2]),
                      hoverinfo: "skip", marker: {size: 8, color: "rgba(0,0,0,0)", line: {color: TC.dfn, width: 1.2}}});
       }
+      const shownBens = picked && !picked.other ? [picked, ...(f.bens || []).filter(b => b.pid !== picked.pid)] : (f.bens || []);
       if (L.has("bens") && f.bens) {
-        f.bens.forEach((b, n) => {
+        shownBens.forEach((b, n) => {
+          if (picked && picked.other && n === 0 && !L.has("bens_all")) return;   // a selected other-pocket runner leads
           // by default only the best suggestion; "Show every suggested run" adds the others
           if (n > 0 && !L.has("bens_all")) return;
           if (n > 2 || (n > 0 && b.share < 0.15)) return;
@@ -417,8 +538,8 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
                        line: {color: col, width: w, dash: b.contested ? "dot" : "dash"}, opacity: n === 0 ? 1 : 0.75});
           anns.push(arrowAnn(b.x0, b.y0, b.x1, b.y1, col, w));
           traces.push({type: "scatter", mode: "markers", x: [b.x1], y: [b.y1], hoverinfo: "text",
-                       customdata: [["star", JSON.stringify(Object.assign({area_m2: AREA.of(b.x1, b.y1)}, b))]],
-                       hovertext: passLine(b.name, b.risk && b.risk.p_success),
+                       customdata: [["star", b.pid]],
+                       hovertext: hoverLines(qOf(b)),
                        marker: {symbol: b.contested ? "star-open" : "star", size: n === 0 ? 15 : 11, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
         });
@@ -433,8 +554,8 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
                        line: {color: col, width: 1.3, dash: b.contested ? "dot" : "dash"}, opacity: 0.9});
           anns.push(arrowAnn(b.x0, b.y0, b.x1, b.y1, col, 1.3));
           traces.push({type: "scatter", mode: "markers", x: [b.x1], y: [b.y1], hoverinfo: "text",
-                       customdata: [["star", JSON.stringify(Object.assign({other: true, area_m2: AREA.of(b.x1, b.y1)}, b))]],
-                       hovertext: passLine(b.name, b.risk && b.risk.p_success),
+                       customdata: [["star", b.pid]],
+                       hovertext: hoverLines(qOf(b)),
                        marker: {symbol: b.contested ? "star-open" : "star", size: 12, color: col,
                                 line: {color: b.contested ? col : "white", width: b.contested ? 2 : 1}}});
         });
@@ -489,7 +610,7 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const me = sel ? f.players.find(p => p[0] === sel) : null;
       if (me) {
         traces.push({type: "scatter", mode: "markers", x: [me[2]], y: [me[3]], hoverinfo: "skip",
-                     marker: {size: 34, color: "rgba(0,0,0,0)", line: {color: `rgb(${C.reach})`, width: 3}}});
+                     marker: {size: 34, color: "rgba(0,0,0,0)", line: {color: C.ink, width: 2, dash: "dot"}}});
       }
       if (L.has("ball")) {
         traces.push({type: "scatter", mode: "markers", x: [f.ball[0]], y: [f.ball[1]], hoverinfo: "skip",
@@ -497,15 +618,14 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       }
 
       // who-should-go-where table (fixed size) and the selected player's card
-      const table = benTable(f.bens, f, data);
+      const table = benTable(f.bens, f, data, chosen, expanded, AREA.of);
       let card = "Click a player on the pitch to follow him.";
       if (me) {
         const nm = data.names[me[0]] || me[0];
         card = `**${nm}**, ${data.roles[me[0]] || ""}, moving at ${me[5]} m/s`;
         if (me[1] === "a") {
           const b = (f.bens || []).find(x => x.pid === me[0]);
-          card += "\n\nPurple shows where he can arrive before the quickest defender.";
-          if (b) card += ` In the opened space he has ${pct1(b.share)} of the usable room, ` +
+          if (b) card += `\n\nIn the opened space he has ${pct1(b.share)} of the usable room, ` +
                          `${b.t.toFixed(1)} s from his best spot.`;
         } else {
           const e = (f.exp || []).find(x => x[0] === me[0]);
@@ -572,68 +692,24 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       return [disabled, disabled ? "Play" : "Pause", speed];
     },
 
-    select: function (click, current) {
+    select: function (click, current, expanded, data, k) {
+      // a star: that runner (his details open); the space: back to the best projected runner (his details open);
+      // a player: select him (again: back to the default)
+      const nu = window.dash_clientside.no_update;
       const pt = click && click.points && click.points[0];
-      if (!pt || pt.customdata === undefined || pt.customdata === null) return window.dash_clientside.no_update;
-      if (Array.isArray(pt.customdata) && pt.customdata[0] === "star") return window.dash_clientside.no_update;
+      if (!pt || pt.customdata === undefined || pt.customdata === null) return [nu, nu];
+      const f = data && data.frames && data.frames[Math.max(0, Math.min(k || 0, data.frames.length - 1))];
+      const topPid = f && f.bens && f.bens[0] ? f.bens[0].pid : null;
+      if (Array.isArray(pt.customdata) && pt.customdata[0] === "space") return [null, topPid];
+      if (Array.isArray(pt.customdata) && pt.customdata[0] === "star") {
+        const pid = pt.customdata[1];
+        return [pid === topPid ? null : pid, pid];
+      }
       const pid = Array.isArray(pt.customdata) ? pt.customdata[0] : pt.customdata;
-      return current === pid ? null : pid;
+      if (current === pid) return [null, null];
+      const hasBen = f && [...(f.bens || []), ...(f.pockets || [])].some(b => b.pid === pid);
+      return [pid, hasBen ? pid : expanded ?? null];
     },
 
-    // Clicking a star: the numbers behind the suggestion. Cleared when the frame changes.
-    starInfo: function (click, frame) {
-      const trig = (window.dash_clientside.callback_context.triggered[0] || {}).prop_id || "";
-      if (!trig.startsWith("pitch")) return "";
-      const pt = click && click.points && click.points[0];
-      if (!pt || !Array.isArray(pt.customdata) || pt.customdata[0] !== "star") return window.dash_clientside.no_update;
-      const b = JSON.parse(pt.customdata[1]);
-      const r = b.risk || {};
-      const pct = v => (v === undefined || v === null) ? "–" : `${pct1(v)}`;
-      const head = b.other ? `**${b.name}**: best runner into another pocket of opened space` +
-                             (b.pocket !== undefined ? ` (${pct(b.pocket)} of it)` : "")
-                           : `**${b.name}**: best spot for the teammate who gains most` +
-                             (b.share !== undefined ? ` (${pct(b.share)} of the usable space)` : "");
-      const model = r.p_success !== undefined && r.model !== false;
-      const lab = roomLabel(r);
-      const area = b.area_m2 !== undefined ? [`- Opened space here (inside the contours): about ${b.area_m2} m²`] : [];
-      const room = lab === "Long run onto it"
-        ? [`- **Long run onto it**: about ${r.free_now_m2} m² around the spot is free of defenders now, but they get ` +
-           `there before he can${r.t_run !== undefined ? ` (he needs ${r.t_run} s)` : ""}, so it reads as contested`]
-        : lab ? [`- **Little free room**: about ${r.room_m2} m² of free opened space around the spot ` +
-                 `(a realistic pass needs at least ${r.room_min ?? "the fitted"} m²), so it reads as contested`]
-        : (r.room_m2 !== undefined ? [`- Free room around the spot: about ${r.room_m2} m²` +
-                                      (r.keep !== undefined ? ` (the team keeps the ball ~${pct(r.keep)} of the time with this much)` : "")] : []);
-      const reaches = `the pass reaches ${b.name} about ${pct(r.p_success)} of the time`;
-      const big = t => `<mark>${t}</mark>`;
-      const verdict = r.against_run ? big("**Contested: against his run.**") + ` The passer has to turn ${r.passer_turn_deg}° ` +
-                                      "from where he is running to play it, so it is far harder than the numbers alone say."
-        : lab === "Long run onto it" ? big("**Contested: long run onto it.**") + ` ${reaches[0].toUpperCase() + reaches.slice(1)}, ` +
-                                       "but defenders get to the space before he does."
-        : lab ? big("**Contested: little free room.**") + ` ${reaches[0].toUpperCase() + reaches.slice(1)}, ` +
-                "but there is too little room to receive it."
-        : model
-        ? (b.contested ? big("**Contested.**") + ` ${reaches[0].toUpperCase() + reaches.slice(1)}.`
-                       : big("**Open.**") + ` ${reaches[0].toUpperCase() + reaches.slice(1)}.`)
-        : b.contested
-        ? big("**Contested.**") + " " + (r.lane_cut ? "A defender can reach the pass's path before the ball. " : "") +
-          (r.spot_beaten ? "A defender gets to the spot well before the receiver can take the ball there." : "")
-        : big("**Open.**") + " The ball gets through and the receiver isn't beaten to the spot by much.";
-      const lead = r.lead ? [`- **Lead pass**: played ${r.lead_m} m ahead toward goal for him to run onto ` +
-                             `(${r.clear_m} m of free run, a second clear of every defender)`] : [];
-      const m = v => (v === undefined || v === null || Math.abs(v) > 50) ? "–" : `${v > 0 ? "+" : ""}${v} s`;
-      const has = v => v !== undefined && v !== null;
-      return [head, "", ...lead, ...area, ...room,
-        ...(model ? [`- Chance the pass reaches him: ${pct(r.p_success)} ([pass-success model](#about))`] : []),
-        ...(has(r.pass_m) ? [`- Pass from the ball: ${r.pass_m} m, arriving in ${r.t_ball ?? "–"} s` +
-          (r.passer_turn_deg > 45 ? ` (the passer has to turn ${r.passer_turn_deg}° to play it)` : "")] : []),
-        ...(has(r.t_run) ? [`- ${b.name} gets there in ${r.t_run} s` + (r.turn_deg ? ` (turning ${r.turn_deg}° from his run)` : "")] : []),
-        ...(has(r.t_def) ? [`- Quickest defender to the spot: ${r.t_def} s`] : []),
-        ...(has(r.lane) ? [`- Pass's path: ${r.lane_defenders ?? "–"} defender${r.lane_defenders === 1 ? "" : "s"} in the way; ` +
-          `ball ahead of the nearest by ${m(r.lane_margin)} (chance it's cut out ${pct(r.lane)})`] : []),
-        ...(has(r.spot) ? [`- Spot: receiver vs quickest defender ${m(r.spot_margin)} (chance he's beaten there ${pct(r.spot)})`] : []),
-        ...(has(b.first) ? [`- Gets there before every defender: ${pct(b.first)}`] : []),
-        ...(model || !has(r.lane) ? [] : [`- How open (the lower of not cut out and not beaten to the spot): ${(openScore(b) * 100).toFixed(1)}/100`]),
-        "", verdict].join("\n");
-    }
   }
 });

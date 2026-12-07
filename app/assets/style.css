@@ -211,3 +211,65 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 /* review navigation at the ends, and the match picker while reviewing */
 .review-nav button:disabled { opacity: .4; cursor: default; }
 .match-select:disabled, .match-select[disabled] { opacity: .5; cursor: not-allowed; }
+
+/* Start-up screen (index_string + splash.js): an attacker runs, the defender is pulled after him, space opens */
+#splash { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: var(--paper);
+          transition: opacity .5s ease, visibility .5s; }
+#splash.done { opacity: 0; visibility: hidden; }
+.splash-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px; text-align: center; }
+.splash-pitch { width: min(420px, 82vw); height: auto; background: var(--turf); border-radius: 10px; }
+.sp-line { fill: none; stroke: #b9c6b4; stroke-width: 1; }
+.sp-space { fill: rgba(200, 57, 78, .10); stroke: rgba(200, 57, 78, .45); stroke-width: .8; transform-origin: 148px 62px;
+            animation: sp-open 2.4s ease-in-out infinite; }
+.sp-space2 { animation-delay: .15s; }
+.sp-ghost { fill: none; stroke: var(--defend); stroke-width: 1; stroke-dasharray: 2 2; opacity: .8; }
+.sp-att { fill: var(--attack); stroke: white; stroke-width: 1.2; animation: sp-run 2.4s ease-in-out infinite; }
+.sp-def { fill: var(--defend); stroke: white; stroke-width: 1.2; animation: sp-pull 2.4s ease-in-out infinite; }
+@keyframes sp-run { 0% { transform: translate(126px, 70px); } 55%, 100% { transform: translate(170px, 112px); } }
+@keyframes sp-pull { 0%, 10% { transform: translate(148px, 62px); } 65%, 100% { transform: translate(166px, 100px); } }
+@keyframes sp-open { 0%, 15% { transform: scale(.2); opacity: 0; } 60%, 85% { transform: scale(1); opacity: 1; }
+                     100% { transform: scale(1.05); opacity: 0; } }
+.splash-title { font-family: "Barlow Semi Condensed", sans-serif; font-weight: 700; font-size: 28px; margin-top: 6px; }
+.splash-sub { color: var(--muted); font-size: 15px; }
+.splash-status { color: var(--teal-ink); font-size: 14px; margin-top: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  .sp-att { transform: translate(170px, 112px); } .sp-def { transform: translate(166px, 100px); }
+  .sp-space { transform: none; opacity: 1; }
+}
+
+/* "Where teammates should go": names open each runner's details under his row */
+.bentable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.bentable th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--rule); padding: 3px 4px; }
+.bentable td { padding: 3px 4px; border-bottom: 1px solid #eef1ec; vertical-align: top; }
+.bentable a.ben-pick { font-weight: 600; text-decoration: none; cursor: pointer; }
+.bentable a.ben-pick:hover { text-decoration: underline; }
+.bentable tr.chosen td { background: rgba(31, 42, 36, 0.05); }
+.bentable tr.ben-detail-row td { background: #f4f8f6; border-bottom: 1px solid #cfe0d9; padding: 6px 12px; }
+.ben-detail p, .ben-detail ul { margin: 4px 0; }
+.ben-detail ul { padding-left: 18px; }
+.ben-detail mark { background: #fbe7a1; padding: 0 3px; border-radius: 2px; }
+.ben-detail a { color: var(--teal-ink); }
+
+/* About: one block per item, alphabetical; a link from the details flashes the item it lands on */
+.about-item p, .about-intro p { margin: 0 0 8px; }
+.about-item { border-radius: 4px; transition: background-color .4s; }
+.about-item.flash { animation: about-flash 2s ease-out; }
+@keyframes about-flash { 0%, 35% { background-color: #fbe7a1; } 100% { background-color: transparent; } }
+.bentable tr.ben-detail-row td, .ben-detail, .ben-detail * { text-align: left !important; white-space: normal !important;
+  overflow: visible !important; text-overflow: clip !important; max-width: none !important; }
+.ben-detail ul { list-style: disc; }
+
+/* the call on each pass, as a small pill */
+.pass-call { display: inline-block; padding: 0 6px; border-radius: 9px; font-size: 12px; line-height: 18px; white-space: nowrap; }
+.pass-call.good { background: #e5f4e4; color: #23623a; }
+.pass-call.bad { background: #f0efec; color: #5d625f; }
+.bentable th { white-space: nowrap; cursor: help; }
+.bentable td.name { white-space: nowrap; }
+.moment-wrap { overflow-x: auto; }
+.moment-wrap .bentable { width: auto; min-width: 100%; font-size: 12.5px; }
+.moment-wrap .bentable td, .moment-wrap .bentable th { overflow: visible; text-overflow: clip; padding: 3px 5px; }
+.bentable tr.chosen td { background: rgba(31, 42, 36, 0.07); }
+.bentable tr.chosen td.name a { text-decoration: underline; }
+/* two-line headers keep the eleven columns within the panel */
+.moment-wrap .bentable th { white-space: normal; vertical-align: bottom; line-height: 1.15; max-width: 74px; }
+.moment-wrap .bentable th:nth-child(2) { max-width: none; }

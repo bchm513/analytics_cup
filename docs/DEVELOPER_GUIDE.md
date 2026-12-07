@@ -35,6 +35,8 @@ analytics-cup-football/
 │   ├── fit_room_threshold.py  fits ROOM_MIN_M2, the free room a suggestion needs (data/outputs/room_threshold.json)
 │   ├── show_aerial.py         lists set-piece restarts where the ball flew over players (the aerial fix)
 │   ├── score_usable.py        usable space per credited movement (data/outputs/usable_space.csv)
+│   ├── check_pass_lane.py     does the pass model see defenders between passer and receiver?
+│   ├── count_keeper_kicks.py  how many movements long keeper kicks from open play would leave out
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -720,6 +722,104 @@ Themes from the notes:
 On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
+
+**Set 9 (v11).** 30 cases: real 100%, pulled 100%, space opened 100% (11 unsure), marked defenders 100%, missed
+0%, contours 100%, suggestion 100%, contested 100% (7 unsure). The space is right; the open questions are about pass
+difficulty: R12, R13, R30 (a defender between passer and receiver), R28 (should read as little room). Data: R10 (a
+keeper's long kick, like a goal kick), R18 and R24 (possession tagging).
+- `scripts/check_pass_lane.py`: real passes grouped by the nearest defender standing between passer and receiver
+  (projection in the middle 70% of the pass), with completion and the model's chance; and SkillCorner's options by the
+  same distance, with how often each was the one played. The model already sees blockers (`lane_margin`,
+  `lane_defenders`, `line_dist`, `def_near_line`); this checks whether it sees enough of them. On the two test
+  matches completion barely falls with a blocker within 1 m (likely lofted passes), and the model sits close to it.
+- `scripts/count_keeper_kicks.py`: long keeper kicks from open play (keeper possession ending in a long pass, not a
+  restart), the set-piece window applied to them, and the movements, credited movements and review-pool cases inside.
+  Two test matches: about 9 a match, 4.0% of movements, 1 of 26 pool cases. Full data (v11): 122 kicks (6.1 a match),
+  1,928 movements (3.3%), 103 credited (2.7%), 85 of 3,317 pool cases (2.6%). Since then they are left out like set
+  pieces (`loader.KEEPER_KICKS_AS_SET_PIECE`, `KEEPER_LONG_M` 35 m; `keeper_kick_windows`), applied when results load
+  (no rescore); the script turns the switch off for its own count.
+- Lane check, full data: the model follows completion in every band of the nearest defender between passer and
+  receiver (within 1 m: completed 51.9%, model 55.5%; 1–2 m: 66.2% vs 66.1%; 8 m+: 95.0% vs 94.6%), and such options
+  are played less often (24.6% within 1 m against 43.1% when clear). The model sees blockers; no rule added. It is
+  about 3.6 points optimistic when a defender is within 1 m of the line, and those passes already average below the
+  70.0% open cutoff.
+- The space number now carries its unit: xT·m² (square meters of space, each counted by its xThreat), on the reveal
+  text, the list column and the play summary (which also gives the usable space when score_usable has run).
+
+**Teammates table, final layout (2026-12-07).** The drop-down details are gone: the row says enough. Columns: #,
+Teammate, Share, Time to reach, First, Control, Pass reaches, Pass attempted, Free room, Possession held, Pass verdict
+(two-line headers, tooltips). Clicking a name still selects that runner (row highlighted, his arrow and star on the
+pitch, the hover follows him); the same name again goes back to the best projected runner. `detailsHtml` is no longer
+called.
+
+**Teammates table columns (2026-12-07).** *Where teammates should go at this moment* now shows, per runner: Share,
+To reach, First (gets there before every defender), Reaches (pass-success model), Attempted (played model), Free room
+(m²), Kept (keep chance with that room), Control, and Pass: a pill with the call (Open, Contested, Little room, Long
+run, Rarely tried, Against his run; `statusOf` in `space.js`, same order as the details). Headers have tooltips. Other
+pockets' runners carry their room and keep chance too (`found_pockets` risk).
+
+**Smooth calibration (2026-12-07).** Both models were calibrated with isotonic regression, a staircase: every raw
+chance on one step came out as the same number, so different runners (and the same runner across frames) showed
+identical percentages. They now use `loader.SmoothCalibrator` (logistic on the log-odds, Platt scaling): smooth and
+increasing, so every pass gets its own number. The report keeps a row with the isotonic version for comparison. On the
+test matches it gives every runner his own chance (e.g. 80.8%, 88.0%, 94.4%, 85.7%, 86.6% where isotonic gave 88.6%
+four times). Runners sent to the same spot still get similar chances (the ball's path is the same; only the
+receiver's turn, speed and race differ). After refitting, recheck the `PLAYED_MIN_P` table: the spread of the played
+chances changes with the calibration. Full refit (2026-12-07): pass model AUC 0.867 smooth vs 0.865 isotonic, Brier 0.099
+both; played model AUC 0.629; at `PLAYED_MIN_P` 0.20, 8.8% of options fall below (played 17.8% against 31.4% on
+average), so the cutoff stays.
+
+**Choosing a runner (2026-12-07).** The pitch shows one runner at a time: the best projected runner by default, or
+the one selected. Clicking a star, an attacker or a name in *Where teammates should go at this moment* selects him: his
+arrow and star lead, hovering over the space describes his pass (the contours keep their default look, so they never
+fade away for a weak option), and his
+row in the table opens with the full details (the old details box under the pitch is gone). Clicking the space, the
+same name again, pressing Play or opening another play goes back to the best runner (stores `selected` and `expanded`;
+`select` in `space.js` for pitch clicks, a document listener with `dash_clientside.set_props` for the table). By
+default each pocket of space describes its own best pass, except the pocket holding the star, which always describes
+the star's runner (it used to show the pocket's own pick, e.g. Barnett beside a Jovanovic star). Hover text is two
+lines: "similar passes reach X x.x% of the time" and "similar passes are attempted x.x% of the time". The purple
+"where the clicked attacker gets first" area is gone (`reach_for` is no longer called). The About section is built from
+`ABOUT_ITEMS`, shown alphabetically, each item with an anchor (`about-<slug>`); links from the details (pass-success
+model, played model) open it, scroll to that item and flash it. Items are named for what they are (*Pass-success
+model*, *Played model*, *Room to receive*); "contested" stays in their text.
+
+**Start-up screen.** While the matches load, a splash screen shows a small pitch: an attacker runs, his defender is
+pulled after him from his expected spot (dashed circle) and the space opens. It is in `app.index_string`
+(`dashboard.py`), styled in `style.css` (`#splash`, `.sp-*`) and faded out by `assets/splash.js` once the app has
+rendered and a list has rows (at least 1.2 s, at most 25 s). Purely cosmetic; delete the `#splash` block to remove it.
+Most of the wait is before the dashboard can answer at all (loading results), so `python app/dashboard.py` first
+starts `app/splash_server.py` (standard library only) on the dashboard's port, opens it in the browser and shows the
+same animation with a seconds counter and a note that loading can take about a minute. The page asks `/_dash-layout` every half second (the loading server answers
+503); just before `app.run` the loading server stops, the dashboard takes the port, and the page reloads into it.
+`--no-browser` skips opening the browser, `--no-splash` skips the loading page. Not started in the debug reloader's
+child process.
+
+**Faster start-up.** Most of the start was `loader.init` reading every match's Dynamic Events CSV three times (once for
+the events, again for the set-piece windows and the possession spells) and rebuilding the set-piece and settled flags.
+Now each match's events are read once per session (`_memo_events`), and everything `init` loads (events, match info,
+phases, players, value surface, expected positions, movements with their flags, passes) is saved to
+`data/cache/startup_<key>.pkl` after a full load and read back on the next start (`STARTUP_CACHE`). The key covers the
+pipeline version, the matches, the time stamps of every input file and of `loader.py`/`core.py`, and the set-piece
+settings, so any change brings a fresh load; the two newest files are kept. On the test copy: 1.9 s → 1.1 s cold,
+0.2 s cached, identical flags. The first start after an update is a full load (and writes the file).
+
+**Played model ("rarely tried", after set 9).** The pass-success model says whether a pass arrives *if it is played*;
+it learned from passes players chose, so for a pass nobody would try it extrapolates. A second model in
+`fit_pass_model.py` (gradient-boosted classifier, same features and monotone constraints, cross-fitted by match,
+isotonic-calibrated) is fitted to SkillCorner's `targeted` flag: of each possession's passing options, which one was
+played. `core.pass_played` gives the chance for any spot; `pass_risk` returns `p_played` and `rare` (below
+`PLAYED_MIN_P` = 0.20). A rare pass counts as contested and is drawn like little free room (very thin dashed
+contours): Ben's call that a pass nobody tries is worth no more than one with no room to receive. The details box
+always shows "Players choose a pass like this about X% of the time". Not used in the ranking. Guard: it only marks
+passes rare when its held-out AUC (saved as `choice_auc`, loaded into `CHOICE_AUC`) reaches `CHOICE_MIN_AUC` 0.60;
+otherwise it is shown but contests nothing. The report's *Played model* section gives the AUC, a calibration table
+and a threshold table for `PLAYED_MIN_P`. On the two test matches (1,849 options) it could not tell played from not
+(AUC 0.50), so the full fit decides. Full fit (2026-12-06, 48,274 options, 31.4% played): AUC 0.629, so it is active.
+Its predictions are compressed (most options sit at 20–45%), so at 0.15 it would flag 0.4% of options; `PLAYED_MIN_P`
+is 0.20: 6.2% of options fall below, and they were played 16.5% of the time, about half the average. Its calibration
+table is in-sample (the isotonic step is fitted to the same held-out predictions), so read it for the spread, not as
+a check. A model comparing each option with the passer's other options would do better (choices are relative). Rerun `fit_pass_model.py` (no rescore), then `score_usable.py` is unchanged.
 
 **Dashboard pass (2026-12-06, Ben's notes).**
 - Hover over a star or its space shows one line ("pass to X works ~72.4%"); clicking either opens the full details
