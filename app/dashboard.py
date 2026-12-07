@@ -343,7 +343,7 @@ def contour_notice(n_dragged, has_space, has_usable, lead=False, detected=None, 
     if lead and has_space:
         notes.append("Contours start before the movement because its window is short.")
     if detected is not None and detected == detected and detected < 0.5:
-        notes.append(f"Tracking is patchy here: the mover is on camera in {detected:.0%} of frames.")
+        notes.append(f"Tracking is patchy here: the mover is on camera in {detected:.1%} of frames.")
     return " ".join(notes) or None
 
 
@@ -404,6 +404,7 @@ def precompute_play(idx):
                                           contested=bool(r.contested), risk=getattr(r, "risk", None) or {})
                                      for r in rk.itertuples()]
                         f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
+                        f["pocket_of"], f["pocket_q"] = pocket_layers(c, gain, ben)
                 if i >= peak and vac.get("spot") is not None:
                     f["cover"] = [round(float(vac["spot"][0]), 2), round(float(vac["spot"][1]), 2), core.COVER_R, vac["cover"]]
             if cut is not None and i >= cut and pinfo:
@@ -561,6 +562,32 @@ def pull_credit(c, run, st, pid, i):
     return [who if who is not None else (int(run.player_id) if kind == "pulled" else 0), kind]
 
 
+def pocket_layers(c, gain, ben):
+    """Each separate pocket of opened space with the quality of the best pass into it, so the contours can be drawn
+    pocket by pocket (color and fade from the pass's chance, thin dashed lines with little free room) and hovering
+    says what each option is worth. Returns (one digit per grid cell: 0 outside, k inside pocket k; per-pocket info)."""
+    masks = core.opened_pockets(c, gain)
+    if not masks:
+        return None, []
+    pq = ben.get("pocket_quality") or []
+    top = ben["ranking"].iloc[0]
+    top_risk = getattr(top, "risk", None) or {}
+    cell_of = np.zeros(len(gain), np.int8)
+    info = []
+    for k, m in enumerate(masks[:9], start=1):
+        cell_of[m & (cell_of == 0)] = k
+        q = next((x for x in pq if m[x["cell"]]), None)
+        if q is None:                                   # fall back to the main suggestion's pass
+            q = dict(p=top_risk.get("p_success"), room_m2=top_risk.get("room_m2"), keep=top_risk.get("keep"),
+                     tight=bool(top_risk.get("tight")), player_id=int(top.player_id),
+                     free_now_m2=top_risk.get("free_now_m2"))
+        info.append(dict(p=q.get("p"), room=q.get("room_m2"), keep=q.get("keep"), tight=bool(q.get("tight")),
+                         free_now=q.get("free_now_m2"), pid=q.get("player_id"),
+                         name=name(q.get("player_id")) if q.get("player_id") is not None else "",
+                         share=round(float(gain[m].sum() / max(gain.sum(), 1e-12)), 2)))
+    return "".join(map(str, cell_of.tolist())), info
+
+
 def pocket_arrows(ben, P_of):
     """Extra suggestions: the best runner into each other pocket of opened space (not the main star's pocket)."""
     out = []
@@ -654,6 +681,7 @@ def precompute_teamplay(mid, k):
                                       contested=bool(r.contested), risk=getattr(r, "risk", None) or {})
                                  for r in rk.itertuples()]
                     f["pockets"] = pocket_arrows(ben, lambda k: (float(sc["P"][k, 0]), float(sc["P"][k, 1])))
+                    f["pocket_of"], f["pocket_q"] = pocket_layers(c, gains[i], ben)
         if pass_row is not None and i_pass is not None and i >= i_pass:
             f["pass"] = [round(float(pass_row.target_x), 2), round(float(pass_row.target_y), 2)]
         f["opts"] = options_at(mid, team, int(trk.frames[i]))
@@ -729,7 +757,7 @@ def precompute_free(mid, i0):
     return dict(kind="free", key=dict(match=int(mid), team=team, frames=idxs),
                 title=f"{core.team_names.get(team, '')} in possession, attacking left to right",
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames,
-                marks={idxs.index(i0): "typed time"} if i0 in idxs else {},
+                marks={idxs.index(i0): core.match_clock(trk, i0)} if i0 in idxs else {},
                 start=idxs.index(i0) if i0 in idxs else 0, runner_path=[], a_pos=0, e_pos=0, movement=None,
                 runner=None, summary=f"Free exploration of {match_label(mid)} from {core.match_clock(trk, i0)}.",
                 names={str(p): name(p) for p in core.mins.index},
@@ -869,17 +897,19 @@ movement pulls a defender away from where he would have been, and what that open
 same with them where they would have been. Each spot is weighted by how valuable it is (a surface fitted to
 SkillCorner's xThreat) and by whether a teammate can reach it. Unit: xThreat-weighted square meters. Only bigger and
 smaller matters (0.2 is a lot, 0.01 a little); it is not a probability. Lists show the part in the opponent's half.
+**Usable space** keeps only the part a pass could realistically exploit (see *Comparing the options*); about half of
+the opened space is usable at the median.
 
 **Where a defender would have been.** A model of each defender's usual spot relative to his team, given the ball's
 position and phase of play, learned from the other matches, keeping any offset he already had when the movement
-began: a defender who was already out of position (or had swapped sides) isn't credited as pulled for it. Being
-pulled is not a mistake: he may be doing his job.
+began: a defender who was already out of position (or had swapped sides) isn't credited as pulled for it. Expected
+spots never fall off the pitch. Being pulled is not a mistake: he may be doing his job.
 
 **Pulled.** A defender moving away from that spot, further over time, while nobody covers it, in response to a
-movement that stands out from his team's own shift (and gets ahead of it, so running with the play doesn't count). Keepers never count, and there is no space behind the keeper. The
-line goes to whoever best explains his movement (moving the same way, staying close): a mover, or the player on the
-ball when he was drawn to press it. No line when he simply didn't track back (his spot moved away from him while he
-barely moved) or when no mover nearby explains it.
+movement that stands out from his team's own shift (and gets ahead of it, so running with the play doesn't count).
+Keepers never count, and there is no space behind the keeper. The line goes to whoever best explains his movement
+(moving the same way, staying close): a mover, or the player on the ball when he was drawn to press it. No line when
+he simply didn't track back (his spot moved away from him while he barely moved) or when no mover nearby explains it.
 
 **Movers.** Players whose movement stands out from their team's shift (black ring). A team play groups one team's
 movers in the same moment.
@@ -888,46 +918,60 @@ movers in the same moment.
 faint where nobody can. The star is the best spot, inside the opened space, for the teammate who gains most; a
 smaller star marks the best runner into another separate pocket of opened space. Never suggested: a mover for space
 his own pull opened, the player on the ball, anyone in an offside position, keepers, and center-backs into the
-final third (a center-back stepping into space elsewhere in the opponent's half can be suggested). Long passes count
-as harder: past 25 m, the further the spot from the ball, the less it counts and the more likely it reads as contested.
+final third. Long passes count as harder: past 25 m, the further the spot from the ball, the less it counts.
 
-**Contested.** How likely a pass played into the spot now is to work, from a **pass-success model**: fitted to
-SkillCorner's own completion estimates for every passing option in the data, from what the tracking shows (pass
-length, how close defenders are to the pass's path and to the spot, the passer's and receiver's turns), and checked
-against real passes. Below a 70% chance it's contested. The arrow and the space contours fade from the team's color
-toward gray as the chance drops (gray at 45% or less), and the contours get fainter too when the pass is unlikely.
-Contested ones are dotted with a hollow star. Click a star for its numbers. The spot itself is chosen with the
-passer in mind: among the best spots in a teammate's area, the one whose pass is most likely to work.
+**Reading a suggestion.** Hover over a star or its space to see the pass in one line ("pass to … works ~72.4%");
+click either for the full details below the pitch (close them with the x). The area given there is the opened space
+inside the contours around that spot.
 
-**Little free room.** A suggestion is also contested when there is no free room next to the spot to receive the
-ball: no free part of the opened space beside it (controlled by the attack, no defender within 3 m). Fitted from real
-passes into opened space: with no free room they kept the ball 37% of the time, with any room about 70%. Its space is
-drawn with very thin dashed lines; hover over it for the room.
+**Contested.** From a **pass-success model**: fitted to SkillCorner's own completion estimates for every passing
+option in the data, from what the tracking shows (pass length, how close defenders are to the pass's path and to the
+spot, the passer's and receiver's turns), then calibrated to whether real passes reached their man. It ranks real
+passes almost as well as SkillCorner's own estimate (AUC 0.865 against 0.896). Below a 70.0% chance the pass reaches
+him, it's contested. A pass the running passer would have to turn 120° or more from his run to play is contested too
+(*against his run*). The arrow and the contours fade from the team's color toward gray as the chance drops (gray at
+45.0% or less), and get fainter when the pass is unlikely. Contested ones are dotted with a hollow star.
+
+**Little free room / long run onto it.** A suggestion is also contested when there is no free room next to the spot
+to receive the ball: no part of the opened space beside it that the attack controls with no defender within 3 m.
+Fitted from real passes into opened space: with no free room they kept the ball 37.0% of the time, with any room
+about 70.0%. When the space around the spot is free of defenders now but they would get there before the runner, it
+says *long run onto it* instead. Either way its space is drawn with very thin dashed lines.
+
+**Comparing the options.** Each separate pocket of opened space is judged by the best pass into it: its
+threat-weighted space x the chance the pass reaches him x the chance the team keeps the ball given the free room
+there. The best pocket gets the main suggestion, and within a teammate's area the spot is chosen the same way, so a
+roomier space can beat a slightly closer one. Each pocket's contours take the color and fade of its own pass.
 
 **Lead pass.** When the suggested runner has a long free run toward goal from his spot (at least 10 m, a second clear
 of every defender all the way), the star moves ahead of him toward goal (up to 15 m) for him to run onto, and its
-details say so. *Gets there first* is a separate number: the runner's chance of beating every defender to the spot.
+details say so. *Gets there before every defender* is a separate number: the runner's own race to the spot.
+
+**Clicking a player.** The purple area is where that attacker can arrive before the quickest defender; his card
+says how much of the usable space is his.
 
 **Where.** The center of the opened space in the opponent's half. Lanes from the attacking team's view: wings
 (beyond the edge of the box), half-spaces (between the box edge and the penalty arc), center. Depths: the middle third
-of the defense's half, the final third, the penalty box. Lists and the zone report use the end of each movement (when
-space is scored); a play's summary gives the center at its peak.
+of the defense's half, the final third, the penalty box.
 
 **Timeline.** Every play is shown for at least 5 seconds; frames outside the movement's own window are context only.
-*Start*, *Peak* (most space), *Prime* and *Pass* jump to those moments. Each play is shown from 1 s before the
-movement to half a second after it (or its peak); the team's next pass is included, with 2 s after it, only if it
-comes within 2 s. Short plays get extra context, mostly before. When a short window would show no space, the drawing starts up
-to 2 s early.
+*Frame 0*, *Start*, *Peak* (most space), *Prime* (where the space the movement designed and the space the defense
+left overlap most; the star is chosen there) and *Pass* jump to those moments. **Go to a moment**: pick a match (its
+game id is in the list and after the title), type a clock like P1 12:34 and press Go; it opens at that time with 10 s
+before it on the timeline.
 
 **Positions** are the match-sheet roles, with left and right swapped when a player has been playing on the other
-side for the last 45 s. **Set pieces** (corners, free kicks, goal kicks; not throw-ins) are left out, from the moment the ball goes dead
-until possession has moved on three times; the play that follows still counts.
+side. **Set pieces** (corners, free kicks, goal kicks; not throw-ins) are left out from the moment the ball goes dead
+until three real touches after the kick; players the ball only flies over don't count as touches. The play that
+follows still counts.
+
+**Blind review.** Watch a play with the model hidden, answer, then reveal it. *Good play* buttons fill a good play's
+answers in one click. A new set never repeats a moment from an earlier one.
 
 **Limitations.** Possession comes from SkillCorner's tags; when a defender is closest to the ball a note appears and
 suggestions may be off. Offside is judged from positions at that frame. Team-play totals add each mover's space, so
-two movers pulling the same defender count it twice. Tracking has no ball height, and very occasionally a player isn't
-tracked correctly (a "ghost" passer, for example); when the broadcast camera cuts to a close-up, off-screen
-players can jump.
+two movers pulling the same defender count it twice. Very occasionally a player isn't tracked correctly (a "ghost"
+passer, for example); when the broadcast camera cuts to a close-up, off-screen players can jump.
 """
 
 
@@ -937,7 +981,7 @@ app.layout = html.Div(className="shell", children=[
         dcc.Dropdown(match_opts, match_opts[0]["value"] if match_opts else None, id="match", clearable=False,
                      className="match-select"),
     ]),
-    html.Details(className="about", children=[
+    html.Details(id="about", className="about", children=[
         html.Summary("About this dashboard: what it measures and how to read it"),
         dcc.Markdown(ABOUT_MD, className="about-body")]),
     html.Div(className="body", children=[
@@ -962,7 +1006,8 @@ app.layout = html.Div(className="shell", children=[
             dcc.Dropdown([{"label": lab, "value": k} for k, lab in ZONE_OPTS], None, id="zone", clearable=True,
                          placeholder="Space opened in: any zone", className="verify-select"),
             ]),
-            dcc.Loading(type="circle", color="#1f7a6a", className="list-loading", children=[
+            dcc.Loading(id="list-loader", type="circle", color="#1f7a6a", className="list-loading", delay_show=300,
+                        children=[
             html.Div(id="list-loading", children=[
             html.Div(id="ind-wrap", children=[
                 dash_table.DataTable(id="plays", page_size=14, sort_action="native",
@@ -1057,7 +1102,10 @@ app.layout = html.Div(className="shell", children=[
                 dcc.Slider(id="frame", min=0, max=1, step=1, value=0, marks=None, updatemode="drag",
                            className="timeline"),
                 html.Div(id="clockff", className="clockff", title="Match clock: period, minutes:seconds:frame (10 a second)")]),
-            dcc.Markdown(id="stardetail", className="stardetail"),
+            html.Div(className="stardetail-wrap", children=[
+                html.Button("×", id="stardetail-close", className="stardetail-close", title="Close"),
+                dcc.Markdown(id="stardetail", className="stardetail", dangerously_allow_html=True,
+                             link_target="_self")]),
             dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
             html.Div(className="moment-wrap", children=[
                 html.H2("Where teammates should go at this moment"),
@@ -1347,6 +1395,20 @@ def review_open(cell, _prev, _next, _prev2, _next2, view, rows, cur, name):
     return (fresh(play), dict(set=name, case_id=cid, n=len(ids), k=ids.index(cid) + 1), not revealed, None, "")
 
 
+@app.callback(Output("list-loader", "display"), Output("match", "disabled"), Input("mode", "value"))
+def review_mode_lock(mode):           # the list spinner and the match picker belong to the other tabs
+    return ("hide", True) if mode == "review" else ("auto", False)
+
+
+@app.callback(Output("review-prev", "disabled"), Output("review-prev2", "disabled"),
+              Output("review-next", "disabled"), Output("review-next2", "disabled"), Input("review-case", "data"))
+def review_nav_enabled(cur):          # grayed out on the first and last case
+    if not cur:
+        return True, True, True, True
+    first, last = cur.get("k", 1) <= 1, cur.get("k", 1) >= cur.get("n", 1)
+    return first, first, last, last
+
+
 @app.callback(Output("blind", "data", allow_duplicate=True), Input("review-reveal", "n_clicks"),
               State("review-case", "data"), prevent_initial_call=True)
 def review_reveal(n, cur):
@@ -1513,6 +1575,9 @@ app.clientside_callback(ClientsideFunction("space", "move"), Output("frame", "va
 app.clientside_callback(ClientsideFunction("space", "playpause"),
                         Output("tick", "disabled"), Output("play", "children"), Output("tick", "interval"),
                         Input("play", "n_clicks"), Input("speed", "value"), State("tick", "disabled"))
+app.clientside_callback("function (n) { return n ? '' : window.dash_clientside.no_update; }",
+                        Output("stardetail", "children", allow_duplicate=True), Input("stardetail-close", "n_clicks"),
+                        prevent_initial_call=True)
 app.clientside_callback(ClientsideFunction("space", "starInfo"), Output("stardetail", "children"),
                         Input("pitch", "clickData"), Input("frame", "value"), prevent_initial_call=True)
 app.clientside_callback(ClientsideFunction("space", "select"), Output("selected", "data", allow_duplicate=True),

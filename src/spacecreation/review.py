@@ -362,7 +362,7 @@ def tally(core, name: str) -> tuple[pd.DataFrame, str]:
         rows.append(row)
     T = pd.DataFrame(rows)
     n_cases, n_done = len(A), sum(v == "done" for v in status(core, name, A).values())
-    pct = lambda v: "–" if pd.isna(v) else f"{v:.0%}"  # noqa: E731
+    pct = lambda v: "–" if pd.isna(v) else f"{v:.1%}"  # noqa: E731
     md = [f"# Blind review: {name}", "",
           f"{n_cases} cases ({', '.join(f'{k} {v}' for k, v in C.stratum.value_counts().items())}); "
           f"{n_done} fully answered. Rates leave out \"unsure\"; 95% intervals in brackets.", "",

@@ -1264,7 +1264,7 @@ def classify_run_direction(runs: pd.DataFrame, n_fit: int = 1500, ks=range(4, 11
         end = paths[mi][-1]
         names[c] = f"D{c}: {direction_label(*end)} (~{np.linalg.norm(end):.0f} m)"
     sizes = pd.Series([names[a] for a in assign]).value_counts(normalize=True)
-    print(f"Run direction: k={k}, silhouette={sil:.2f}; largest cluster holds {sizes.iloc[0]:.0%} of runs")
+    print(f"Run direction: k={k}, silhouette={sil:.2f}; largest cluster holds {sizes.iloc[0]:.1%} of runs")
     return pd.Series([names[a] for a in assign], index=runs.index), medoids
 
 def zone_name(x, y):
@@ -1466,7 +1466,19 @@ ROOM_TARGET = 0.5
 
 ROOM_DROP = 0.10
 
-def free_room(grid, pc, spot, d_def, opened=None):
+ROOM_KEEP_X = [0.0, 4.0, 15.0, 25.0, 45.0, 70.0, 125.0, 200.0]
+
+ROOM_KEEP_Y = [0.37, 0.60, 0.67, 0.70, 0.71, 0.76, 0.81, 0.90]
+
+W_ROOM = 1.0
+
+POCKET_SWITCH = 0.10
+
+def keep_chance(room):
+    """Chance the team still has the ball shortly after a pass into a spot with this much free room (m²)."""
+    return float(np.interp(room, ROOM_KEEP_X, ROOM_KEEP_Y))
+
+def free_room(grid, pc, spot, d_def, opened=None, need_control=True):
     """Area (m²) of the connected free patch around `spot`: inside the opened space (opened >= ROOM_FRAC of its peak;
     skipped when `opened` is None), attackers control it (pc >= ROOM_PC) and no defender is within DEF_CLEAR_M (`d_def`,
     each grid point's distance to the nearest defender), within ROOM_R_MAX_M. `pc` covers every grid point (0 where
@@ -1475,7 +1487,9 @@ def free_room(grid, pc, spot, d_def, opened=None):
     from scipy.ndimage import label
     spot = np.asarray(spot, float)
     near = np.linalg.norm(grid.points - spot, axis=1) <= ROOM_R_MAX_M
-    mask = near & (np.nan_to_num(pc, nan=0.0) >= ROOM_PC) & (d_def >= DEF_CLEAR_M)
+    mask = near & (d_def >= DEF_CLEAR_M)
+    if need_control:                       # without it: free of defenders right now, whoever gets there first
+        mask &= np.nan_to_num(pc, nan=0.0) >= ROOM_PC
     if opened is not None:
         mask &= opened >= ROOM_FRAC * max(float(opened.max()), 1e-12)
     lab, n = label(mask.reshape(grid.ny, grid.nx))
@@ -1706,6 +1720,18 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
         return prisk(r, c)["contested"]
 
     pass_aware = set(np.argsort(-benefit)[:PASS_AWARE_TOP].tolist()) if W_PASS > 0 else set()
+    room_cache = {}
+
+    def room_c(c):                          # free room next to cell c (see free_room), cached
+        if c not in room_cache:
+            room_cache[c] = free_room(ctx.grid, pc, pts[c], d_def, opened)
+        return room_cache[c]
+
+    def free_now_c(c):                      # free of defenders right now, whoever gets there first (for the wording:
+        return free_room(ctx.grid, pc, pts[c], d_def, opened, need_control=False)   # a long run vs no room)
+
+    def quality(r, c):                      # chance the pass works x chance the team keeps it there
+        return prisk(r, c)["p_success"] ** W_PASS * keep_chance(room_c(c)) ** W_ROOM
 
     def pick(r, row, mask=None):            # a teammate's spot: the best cell, or the middle of his best area, then
         row = row if mask is None else row * mask   # the easiest pass among the best cells there (passer's view)
@@ -1722,13 +1748,15 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
             cand = np.flatnonzero(top)
             cand = cand[np.argsort(-row[cand])][:PASS_CANDIDATES]
             cand = np.unique(np.append(cand, c))
-            val = [row[k] * prisk(r, int(k))["p_success"] ** W_PASS for k in cand]
+            val = [row[k] * quality(r, int(k)) for k in cand]
             c = int(cand[int(np.argmax(val))])
         return c
 
     best_c = np.array([pick(r, score[r]) for r in range(len(att))])    # each teammate's best spot
     rows = np.arange(len(att))
     pass_p = np.array([prisk(r, c)["p_success"] if r in pass_aware else 1.0 for r, c in zip(rows, best_c)])
+    rooms = np.array([room_c(int(c)) for c in best_c])
+    keep = np.array([keep_chance(rm) for rm in rooms])
     ranking = pd.DataFrame({"player_id": trk.player_ids[att], "col": att, "benefit": benefit,
                             "share": benefit / max(benefit.sum(), 1e-12),
                             "tx": pts[best_c, 0], "ty": pts[best_c, 1], "time_s": t_att[rows, best_c],
@@ -1737,19 +1765,68 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                             "control_at_spot": pc[best_c], "nearest_def_m": d_def[best_c],
                             "free_at_spot": free[best_c],
                             "contested": [is_contested(r, c) for r, c in zip(rows, best_c)],
-                            "pass_p": pass_p, "rank": benefit * pass_p ** W_PASS, "lead_m": 0.0}
+                            "pass_p": pass_p, "keep": keep, "room_m2": rooms,
+                            "rank": benefit * pass_p ** W_PASS * keep ** W_ROOM, "lead_m": 0.0}
                            ).sort_values("rank", ascending=False)
     ranking["name"] = ranking.player_id.map(mins["name"])
     pos_of = {int(a_): r for r, a_ in enumerate(att)}
     ranking["risk"] = [risk.get((pos_of[int(col)], int(c)), {}) for col, c in
                        zip(ranking.col, best_c[[pos_of[int(col)] for col in ranking.col]])]
     # room at each spot: too little free area around it and the suggestion is contested ("tight space")
-    ranking["room_m2"] = [free_room(ctx.grid, pc, (tx, ty), d_def, opened) for tx, ty in zip(ranking.tx, ranking.ty)]
     ranking["tight"] = ranking.room_m2 < ROOM_MIN_M2
     ranking["contested"] = ranking.contested.astype(bool) | ranking.tight
-    ranking["risk"] = [dict(rk, room_m2=round(float(rm), 0), tight=bool(t),
-                            room_min=round(ROOM_MIN_M2, 0))
-                       for rk, rm, t in zip(ranking.risk, ranking.room_m2, ranking.tight)]
+    cell_of_row = {int(col): int(best_c[pos_of[int(col)]]) for col in ranking.col}
+    ranking["risk"] = [dict(rk, room_m2=round(float(rm), 0), tight=bool(t), keep=round(float(kp), 3),
+                            room_min=round(ROOM_MIN_M2, 0), free_now_m2=round(free_now_c(cell_of_row[int(col)]), 0))
+                       for rk, rm, t, kp, col in zip(ranking.risk, ranking.room_m2, ranking.tight, ranking.keep,
+                                                     ranking.col)]
+    # Compare the separate pockets of opened space (review set 8 and Ben's notes: a roomier space behind can be the
+    # better option). Each pocket's worth = its threat-weighted space x the quality of the best pass into it; the
+    # best pocket gets the main suggestion. The sum over pockets is the movement's usable space at this moment.
+    pocket_quality = []
+    cell_area = ctx.grid.cell_area
+    for m in pocket_masks:
+        sub = score * m[None]
+        cands = [r for r in np.argsort(-sub.max(1))[:3] if sub[r].max() > 0]
+        best = None
+        for r in cands:
+            c = pick(r, score[r], m)
+            q = quality(r, c)
+            if best is None or q > best[2]:
+                best = (r, c, q)
+        if best is None:
+            continue
+        r, c, q = best
+        value = float(opened[m].sum() * cell_area)
+        pocket_quality.append(dict(col=int(att[r]), player_id=int(trk.player_ids[att[r]]), cell=int(c),
+                                   p=round(float(prisk(r, c)["p_success"]), 3), room_m2=round(room_c(c), 0),
+                                   keep=round(keep_chance(room_c(c)), 3), tight=bool(room_c(c) < ROOM_MIN_M2),
+                                   free_now_m2=round(free_now_c(c), 0),
+                                   value=value, worth=value * q))
+    if pocket_quality:
+        top_cell = int(ctx.grid.cell(np.array([ranking.iloc[0].tx, ranking.iloc[0].ty]))[0])
+        main = next((k for k, m in enumerate(pocket_masks) if m[top_cell]), None)
+        k_best = int(np.argmax([pq["worth"] for pq in pocket_quality]))
+        main_q = next((pq for pq in pocket_quality if main is not None and pocket_masks[main][pq["cell"]]), None)
+        best_q = pocket_quality[k_best]
+        if main_q is None or best_q["worth"] > (1 + POCKET_SWITCH) * main_q["worth"]:
+            r, c = pos_of[best_q["col"]], best_q["cell"]
+            i0 = ranking.index[ranking.col == best_q["col"]][0]
+            rk = dict(prisk(r, c), room_m2=best_q["room_m2"], tight=best_q["tight"], keep=best_q["keep"],
+                      room_min=round(ROOM_MIN_M2, 0), free_now_m2=best_q["free_now_m2"], switched=True)
+            ranking.loc[i0, ["tx", "ty", "time_s", "ease", "pass_p", "keep", "room_m2"]] = [
+                float(pts[c, 0]), float(pts[c, 1]), float(t_att[r, c]), float(ease[r, c]), best_q["p"],
+                best_q["keep"], best_q["room_m2"]]
+            ranking.loc[i0, "dist_m"] = float(np.linalg.norm(pts[c] - P[att[r]]))
+            ranking.loc[i0, ["tight", "contested"]] = [best_q["tight"], bool(rk["contested"] or best_q["tight"])]
+            ranking.at[i0, "risk"] = rk
+            ranking.loc[i0, "rank"] = float(ranking["rank"].max()) * 1.001 + 1e-12
+            ranking = ranking.sort_values("rank", ascending=False)
+            best_c[r] = c
+        usable_value = float(sum(pq["worth"] for pq in pocket_quality))
+    else:
+        t0 = ranking.iloc[0]
+        usable_value = float(opened.sum() * cell_area * t0.pass_p ** W_PASS * t0.keep ** W_ROOM)
     # lead pass: if the top runner has a long free run toward goal from his spot, play it ahead for him to run onto
     r0 = pos_of[int(ranking.iloc[0].col)]
     c0 = int(best_c[r0])
@@ -1810,7 +1887,9 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i),
                 usable=score.max(0), owner=trk.player_ids[att][np.argmax(score, axis=0)], contested=bool(top.contested),
-                pockets=found_pockets, lead_m=float(top.lead_m), room_m2=float(top.room_m2), tight=bool(top.tight))
+                pockets=found_pockets, lead_m=float(top.lead_m), room_m2=float(top.room_m2), tight=bool(top.tight),
+                pocket_quality=pocket_quality, usable_value=usable_value,
+                space_value=float(opened.sum() * ctx.grid.cell_area))
 
 def draw_pitch(ax, L=105, W=68, color="#999"):
     ax.plot([-L / 2, L / 2, L / 2, -L / 2, -L / 2], [-W / 2, -W / 2, W / 2, W / 2, -W / 2], color=color, lw=1)
@@ -1966,7 +2045,7 @@ def draw_beneficiaries(ax, P, ben, top=TOP_BENEFICIARIES, min_share=MIN_BEN_SHAR
         ax.annotate("", xy=tgt, xytext=pos, zorder=6,
                     arrowprops=dict(arrowstyle="-|>", color=BEN_C, lw=2.2 if main else 1.4, ls="--",
                                     alpha=1 if main else .75, shrinkA=8, shrinkB=8))
-        label = f"{r.name} ({r.share:.0%})"
+        label = f"{r.name} ({r.share:.1%})"
         ax.annotate(label, pos, xytext=(0, 13), textcoords="offset points", ha="center", color=BEN_C,
                     fontsize=8 if main else 7, weight="bold" if main else "normal", zorder=7,
                     bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=.75))
@@ -2014,9 +2093,9 @@ def case_title(ctx, run, i):
             f"match {run.match_id} | space created {run.created:.3f}")
 
 def beneficiary_text(ben):
-    return (f"Main beneficiary: {ben['name']} — {ben['share']:.0%} of the usable space, best spot {ben['dist_m']:.0f} m "
-            f"away (~{ben['time_s']:.1f} s), {ben['control']:.0%} attacking control there, nearest defender "
-            f"{ben['nearest_def_m']:.0f} m, {ben['ease']:.0%} chance to get there first")
+    return (f"Main beneficiary: {ben['name']} — {ben['share']:.1%} of the usable space, best spot {ben['dist_m']:.0f} m "
+            f"away (~{ben['time_s']:.1f} s), {ben['control']:.1%} attacking control there, nearest defender "
+            f"{ben['nearest_def_m']:.0f} m, {ben['ease']:.1%} chance to get there first")
 
 def wrap_lines(*lines, width=110):
     return "\n".join(textwrap.fill(l, width) for l in lines if l)
@@ -2375,7 +2454,8 @@ def team_play_beneficiaries(ctx, tp, i, created, movers, scene=None, **kw):
     found = [b for b in found if b is not None]
     if not found:
         return None
-    ranking = (pd.concat([b["ranking"] for b in found]).sort_values("benefit", ascending=False)
+    # ranked by space x quality of the pass (pass chance x keep chance), as for single movements
+    ranking = (pd.concat([b["ranking"] for b in found]).sort_values("rank", ascending=False)
                .drop_duplicates("player_id"))
     ranking["share"] = ranking.benefit / max(ranking.benefit.sum(), 1e-12)
     top = ranking.iloc[0]
@@ -2391,7 +2471,9 @@ def team_play_beneficiaries(ctx, tp, i, created, movers, scene=None, **kw):
                 benefit=float(top.benefit), share=float(top.share), time_s=float(top.time_s), ease=float(top.ease),
                 dist_m=float(top.dist_m), control=float(top.control_at_spot), nearest_def_m=float(top.nearest_def_m),
                 ranking=ranking, frame_idx=int(i), usable=stack.max(0), owner=owners[pick, np.arange(stack.shape[1])],
-                contested=bool(top.contested), pockets=pockets[:MAX_POCKETS])
+                contested=bool(top.contested), pockets=pockets[:MAX_POCKETS],
+                pocket_quality=found[0].get("pocket_quality", []), usable_value=found[0].get("usable_value", 0.0),
+                space_value=found[0].get("space_value", 0.0), room_m2=float(top.room_m2), tight=bool(top.tight))
 
 OVERLAP_MIN = 0.25
 

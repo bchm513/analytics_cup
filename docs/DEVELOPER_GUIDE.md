@@ -34,6 +34,7 @@ analytics-cup-football/
 │   ├── fit_pass_model.py      fits the pass-success model (data/outputs/pass_model.pkl) and its report
 │   ├── fit_room_threshold.py  fits ROOM_MIN_M2, the free room a suggestion needs (data/outputs/room_threshold.json)
 │   ├── show_aerial.py         lists set-piece restarts where the ball flew over players (the aerial fix)
+│   ├── score_usable.py        usable space per credited movement (data/outputs/usable_space.csv)
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -719,6 +720,46 @@ Themes from the notes:
 On 600 sampled movements from the two test matches, v9 credits a pull 7.0% of the time (v8: 7.3%): 4 credits
 dropped, 2 added. The distance cap alone at 15 m would have cut a quarter of all credits, so it was set at 20 m.
 Check the effect with a fresh development review after the rescore.
+
+**Dashboard pass (2026-12-06, Ben's notes).**
+- Hover over a star or its space shows one line ("pass to X works ~72.4%"); clicking either opens the full details
+  under the pitch (the same box for both), closed with the x. The details give the opened space inside the contours
+  around that spot (m², counted from the drawn contour grid) as well as the free room.
+- *Long run onto it*: when a suggestion is tight but the space around the spot is free of defenders now (≥ 20 m²
+  without the attacking-control condition, `free_now_m2`), it is worded as a long run instead of little free room;
+  the computation is unchanged.
+- Wording: "the pass reaches X about 61.0% of the time"; "about N m²" (not "only"); the verdict's bold part is
+  highlighted; "pass-success model" links to the About section, which is rewritten for the current dashboard.
+- Every percentage shows one decimal (dashboard, star details, tables, review results, figure captions).
+- The pitch keeps its shape (`aspect-ratio` on `.pitch`), so browser zoom scales it instead of squashing it.
+- The game id follows the play title in small gray type; the match picker is disabled in the Blind review tab; the
+  list spinner is hidden there (it used to sit under the tabs on start-up); Previous/Next gray out at the first and
+  last case; the Go-to-a-moment tick shows the typed clock.
+- Team names come from SkillCorner's match files: team 1803 is Western United (Ibusuki, Garuccio, Ruhs, Walatee in
+  2024/25), team 2902 is Western Sydney Wanderers (Kraev, Sapsford).
+
+**Comparing the opened-space options (after set 8, Ben's notes).** The quality of a pass into a spot is now the
+chance it works (pass model) x the chance the team keeps the ball given the free room there (`keep_chance`: the
+isotonic kept-rate-by-room curve from `fit_room_threshold.py`, saved as `keep_x`/`keep_y` in `room_threshold.json`;
+`ROOM_KEEP_X`/`ROOM_KEEP_Y` hold the first fit as defaults). It is used three ways, weighted by `W_ROOM` (1; 0 turns
+room off):
+- **Spot:** within a teammate's area the spot is the best cell x quality (was cell x pass chance).
+- **Runner:** teammates rank by benefit x quality at their spot (team plays too, which used to rank by benefit only).
+- **Pocket:** each separate pocket of opened space is worth its threat-weighted space x the quality of the best pass
+  into it (`pocket_quality`); the best pocket takes the main suggestion when it beats the current one by
+  `POCKET_SWITCH` (10%).
+
+The dashboard draws each pocket's contours in the color and fade of its own pass (thin and dashed with little free
+room) instead of every contour taking the main suggestion's style, and hovering over a pocket shows the pass's chance,
+the free room, the keep chance and its share of the opened space.
+
+**Usable space (`scripts/score_usable.py`, in `run_all.py` after the room fit).** For every credited movement, at its
+space peak: `usable_share` = the sum over pockets of space x quality, over the opened space; `usable_space` =
+`created_opp_half` x `usable_share`, so it sits beside the raw number in the same units. Saved to
+`data/outputs/usable_space.csv` and merged by `loader.init` (skipped if made for another version). About 0.25 s per
+movement (~20 min on 20 matches). On the test sample the usable share has a median of 44%. The raw space stays the
+headline measure of what a movement opened; usable space says how much of it a pass could realistically exploit.
+On the test sample the room weighting moved 1 of 35 spots and no runners; most peaks have a single pocket.
 
 **Set 8 (v10, little free room live).** 30 cases: real 100%, pulled 100%, opened space 100%, marked defenders 96%,
 missed 0%, contours 100%, suggestion 97%, contested call 100% (6 unsure). The room rule held up: R02, R06, R13

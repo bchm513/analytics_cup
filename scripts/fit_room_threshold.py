@@ -108,6 +108,17 @@ def suggestion_rooms(core, loader, min_space, n=400, seed=0):
     return np.array(out)
 
 
+KEEP_GRID = [0, 4, 10, 15, 25, 35, 45, 60, 80, 100, 125, 150, 200, 250]
+
+
+def keep_curve(D):
+    """The kept rate by room, smoothed to rise with room (isotonic), at KEEP_GRID: core.keep_chance uses it to weigh
+    how much a pass into a spot is worth (the pass's chance x this)."""
+    from sklearn.isotonic import IsotonicRegression
+    iso = IsotonicRegression(increasing=True, out_of_bounds="clip").fit(D.room_m2, D.kept.astype(float))
+    return [float(x) for x in KEEP_GRID], [round(float(y), 3) for y in iso.predict(KEEP_GRID)]
+
+
 def threshold(D, target, drop):
     """(room, rule): the smallest room at which the kept rate (isotonic in room) reaches `target`; if it never falls
     below `target` at all, the smallest room at which it is within `drop` of the rate for the roomier half of passes.
@@ -140,6 +151,7 @@ def main():
     if len(D) < MIN_PASSES:
         sys.exit(f"Only {len(D)} such passes: too few to fit a threshold (keeping ROOM_MIN_M2 = {core.ROOM_MIN_M2}).")
     thr, rule = threshold(D, core.ROOM_TARGET, core.ROOM_DROP)
+    kx, ky = keep_curve(D)
 
     print("Checking room at a sample of the dashboard's suggestions...", flush=True)
     S = suggestion_rooms(core, loader, review.MIN_SPACE)
@@ -164,11 +176,13 @@ def main():
              "| room (m²) | passes | completed | kept |", "|---|---|---|---|"]
     for b, r in tab.iterrows():
         lines.append(f"| {int(b.left)}–{int(b.right)} | {int(r.passes):,} | {r.completed:.0%} | {r.kept:.0%} |")
+    lines += ["", "Keep chance used to weigh suggestions (smoothed): " +
+              ", ".join(f"{x:.0f} m² {y:.0%}" for x, y in zip(kx, ky))]
     report = "\n".join(lines)
     print("\n" + report)
 
     out = core.OUT_DIR
-    json.dump(dict(room_min_m2=thr, rule=rule, target=core.ROOM_TARGET, keep_s=core.ROOM_KEEP_S, room_pc=core.ROOM_PC,
+    json.dump(dict(room_min_m2=thr, rule=rule, keep_x=kx, keep_y=ky, target=core.ROOM_TARGET, keep_s=core.ROOM_KEEP_S, room_pc=core.ROOM_PC,
                    r_max_m=core.ROOM_R_MAX_M, passes=int(len(D)), kept_rate=float(D.kept.mean()),
                    share_below=share_below, suggestions_tight=tight_share, fitted=time.strftime("%Y-%m-%d %H:%M")),
               open(out / "room_threshold.json", "w"), indent=1)

@@ -59,7 +59,10 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Bar
 .play-title { font-family: "Barlow Semi Condensed", sans-serif; font-weight: 700; font-size: 24px; }
 .frame-title { grid-column: 1 / -1; color: var(--muted); font-size: 15px; white-space: pre; min-height: 20px; }
 .load-status { font-size: 13px; color: var(--muted); }
-.pitch { height: 64vh; min-height: 420px; background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; }
+/* height follows the width (the pitch's own shape), so zooming the browser scales the pitch instead of squashing it */
+.pitch { width: 100%; aspect-ratio: 108 / 72; height: auto; background: var(--panel); border: 1px solid var(--rule);
+         border-radius: 10px; }
+.pitch .js-plotly-plot, .pitch .plot-container { height: 100%; }
 
 /* Transport */
 .transport { display: flex; align-items: center; gap: 8px; margin: 12px 0 4px; flex-wrap: wrap; }
@@ -88,7 +91,6 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 
 @media (max-width: 1200px) {
   .body { grid-template-columns: 1fr; }
-  .pitch { height: 56vh; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
@@ -197,3 +199,15 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 .play-notice p { margin: 0; }
 
 .match-id { font-size: 0.75em; color: #8a8f8b; margin-left: 6px; font-variant-numeric: tabular-nums; }
+
+/* details box under the pitch: closes with the x */
+.stardetail-wrap { position: relative; }
+.stardetail-close { display: none; position: absolute; top: 8px; right: 6px; padding: 0 8px; font-size: 18px; line-height: 22px;
+                    color: var(--muted); background: transparent; border: none; }
+.stardetail-close:hover { color: var(--ink); }
+.stardetail-wrap:has(.stardetail:not(:empty)) .stardetail-close { display: block; }
+.stardetail mark { background: #fbe7a1; padding: 0 3px; border-radius: 2px; }
+.stardetail a { color: var(--teal-ink); }
+/* review navigation at the ends, and the match picker while reviewing */
+.review-nav button:disabled { opacity: .4; cursor: default; }
+.match-select:disabled, .match-select[disabled] { opacity: .5; cursor: not-allowed; }

@@ -283,9 +283,29 @@ def load_room_threshold(out: Path):
     f = Path(out) / "room_threshold.json"
     if f.exists():
         try:
-            core.ROOM_MIN_M2 = float(json.loads(f.read_text())["room_min_m2"])
+            d = json.loads(f.read_text())
+            core.ROOM_MIN_M2 = float(d["room_min_m2"])
+            if d.get("keep_x") and d.get("keep_y"):            # the keep chance by room (core.keep_chance)
+                core.ROOM_KEEP_X, core.ROOM_KEEP_Y = list(d["keep_x"]), list(d["keep_y"])
         except Exception as exc:                       # a bad file never stops the dashboard
             print(f"WARNING: couldn't read {f}: {exc!r}")
+
+
+USABLE_FILE = "usable_space.csv"
+
+
+def merge_usable(runs: pd.DataFrame, out: Path) -> pd.DataFrame:
+    """Add `usable_space` (and the pass chance, keep chance and room behind it) from scripts/score_usable.py:
+    the space a movement opened, at its peak, weighted by how good the best pass into each pocket of it is. Only
+    credited movements have it; the file is skipped when it was made for another PIPELINE_VERSION."""
+    f = Path(out) / USABLE_FILE
+    if not f.exists() or "usable_space" in runs:
+        return runs
+    U = pd.read_csv(f)
+    if "pipeline_version" in U and len(U) and str(U.pipeline_version.iat[0]) != str(core.PIPELINE_VERSION):
+        return runs
+    U = U.set_index("run_index")[["usable_share", "usable_space", "pass_p", "keep", "room_m2"]]
+    return runs.join(U, how="left")
 
 
 def init(root, match_ids=None, verbose=True):
@@ -332,6 +352,7 @@ def init(root, match_ids=None, verbose=True):
     with open(runs_path, "rb") as fh:
         core.RUNS = play_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
+    core.RUNS = merge_usable(core.RUNS, out)
     if verbose:
         print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements ({runs_path.name}), "
               f"{len(core.PASSES):,} passes")

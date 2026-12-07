@@ -25,7 +25,7 @@ KEEP_IN = {
     "notebooks/extras": {"exploration.ipynb", "defending.ipynb"},
     "app": {"dashboard.py", "assets"},
     "app/assets": {"space.js", "style.css"},
-    "scripts": {"extract_core.py", "get_data.py", "run_all.py", "tidy_in_place.py", "count_examples.py", "fit_pass_model.py", "show_aerial.py",
+    "scripts": {"extract_core.py", "get_data.py", "run_all.py", "tidy_in_place.py", "count_examples.py", "fit_pass_model.py", "show_aerial.py", "score_usable.py",
                 "fit_room_threshold.py"},
     "src": {"spacecreation"},
     "src/spacecreation": {"__init__.py", "core.py", "loader.py", "api.py", "review.py", "figures.py"},
