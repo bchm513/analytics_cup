@@ -37,6 +37,7 @@ analytics-cup-football/
 │   ├── score_usable.py        usable space per credited movement (data/outputs/usable_space.csv)
 │   ├── check_pass_lane.py     does the pass model see defenders between passer and receiver?
 │   ├── count_keeper_kicks.py  how many movements long keeper kicks from open play would leave out
+│   ├── check_other_pulls.py   would the pulled-by-another-teammate rule take the right credits away?
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -745,6 +746,112 @@ keeper's long kick, like a goal kick), R18 and R24 (possession tagging).
   70.0% open cutoff.
 - The space number now carries its unit: xT·m² (square meters of space, each counted by its xThreat), on the reveal
   text, the list column and the play summary (which also gives the usable space when score_usable has run).
+
+**Set 10 (v11) and one runner, one defender per case.** 30 cases: real 100%, pulled 100%, opened space 100%, marked
+defenders 100%, missed 0%, contours 96.3% (R01: "a really tight squeeze"), suggestion 100%, contested 100%. Notes: R21
+(the ball is kicked away at once), R23 (a long keeper pass: drawn before the keeper-kick rule was loaded), R24 (very
+short window).
+
+From set 11 the blind review grades one runner and one pulled defender at a time (Ben: a finer grain grades the model
+better). `review.new_set(per_defender=True)` gives each credited movement one of its pulled defenders, picked at random
+(keepers only if there is no one else), saved as `defender_id`/`defender` in `cases.csv`; team plays are no longer drawn
+(the dashboard passes `team_plays=None`). Opening such a case shows that movement with only that defender
+(`analyse_play(idx, defender)` → `dragged_ids=[defender]`): his circle, his line and the space his pull alone opened;
+the suggestion is the best runner into that space, and several runners can still be listed. The reveal text names him
+and says how many others the movement pulled. Two after-reveal questions are reworded (same ids, so earlier answers
+carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
+space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
+
+**Pass models that tell runners apart (2026-12-09).** Ben: no two players should show the same number. New
+`PASS_FEATURES` (both models): `recv_dist` (receiver to spot), `t_run` (his time there, turn included),
+`recv_closing` (his speed toward the spot), `timing` (ball arrival minus his: who waits for whom),
+`def_closing_ball` (the fastest defender within `PASSER_PRESSURE_M` 10 m closing on the ball: pressure on the passer),
+`spot_wide` (|y|; before, only the sideways distance from the ball was known) and `xt_gain` (xThreat at the spot minus
+at the ball, `value_at(ctx)`). The played model also gets `CHOICE_EXTRA`: `reach` (the success trees' raw output,
+`pass_reach_raw`), `reach_gap` and `xt_gap` (this option minus the best of the passer's *other* options at that moment).
+In training the other options are SkillCorner's listed options for the same possession (held-out reach); in the
+dashboard, `pass_options` builds the same set each frame (a pass to where each teammate is now; one batched model call,
+~8 ms). `pass_risk(..., value_fn, others)`; `features_only=True` skips the models. Monotone: farther, later and a
+pressed passer are harder; running toward it and a better option than the others are easier. Models keep their own
+feature lists (`PASS_MODEL_FEATURES`, `CHOICE_FEATURES`, set by the loader), so an older `pass_model.pkl` still works
+until refitted. `fit_pass_model.py` refits the old feature set alongside and reports both AUCs and a new table: the
+share of pairs of options at the same moment whose shown percentage is identical (test matches: attempted 28.7% →
+0.8%; at the space's peak, top-five runner pairs with the same attempted 114 of 240 → 8). `--per-match` now samples
+whole moments.
+
+Free room changed again with it: every cell of the team's free patch (control ≥ 0.5, no defender within 3 m) counts
+by the runner's chance of getting there first, instead of only the cells he wins. A runner who is far away now has a
+little room, not 0, so two such runners no longer tie at 0 m². Ties left: when the spot has no free patch at all (0 m²
+for everyone sent there), and the spot-level numbers (*Control*, the *free right now* area of *Long run*), which are
+the same for runners sent to the same spot.
+
+Ben's refits on all 20 matches (2026-12-09): pass success AUC 0.867 on real passes, the same as with the old
+features (Brier 0.101 against 0.100 before calibration): the new features neither help nor hurt accuracy. Played model
+AUC 0.634 (0.629 with the old features); `PLAYED_MIN_P` 0.20 now marks 10.4% of options, played 18.0% of the time. The
+report's tie table counts SkillCorner's options (each teammate where he is), where identical shown numbers were
+already rare (reach 3.1% → 2.8%, attempted 0.3% → 0.3%); the dashboard's case, runners sent to the same spot, is
+the test-match check above (114 → 8 of 240). Room with the weighted rule: 300 passes, ROOM_MIN_M2 4 m², kept 38%
+under 10 m² against about 74% above; 31% of top suggestions at the space peak are now tight (31% with no free
+patch next to the spot at all), against 20% with the first own-room rule. Ben's first own-room fit (2026-12-09, the version before this one): 300
+passes, ROOM_MIN_M2 6 m², kept 41% at 0–10 m² against 55–84% above; refit with this version.
+
+**Set 12, first half, and each runner's own room (2026-12-08).** 15 of 30 cases answered: real, pulled and opened
+100% of decided but 7 of 15 unsure, marked defender 100% (4 unsure), missed 0%, contours, suggestion and contested call
+100%, one data issue (R26 tagging). Notes: "running with the play" (R19, R22, R27, R29, and R23's runner); R18
+offside players who could have checked back onside and made the run; R23 the pull came from another player.
+
+Ben's report: clicking the verdicts of two runners gave the same free room (4 m²), the same "possession held" and the
+same "attempted" rate. The room was the cause: `free_room` measured the *team's* free patch around a spot (team pitch
+control ≥ 0.5, no defender within 3 m), so any two runners sent to the same spot, or to spots touching the same
+patch, got the same room and so the same keep chance (on the test matches 73% of top-five runner pairs at the
+space's peak). Now `free_room(..., margin=...)` measures the runner's own room: the patch around the spot that *he*
+reaches before any defender (`receiver_margin`: the quickest defender's arrival minus his), clear of defenders now,
+each cell counted by how clearly he gets there first (1 / (1 + exp(−margin / ARRIVAL_SIGMA)): half for a dead heat).
+`find_beneficiary` uses it everywhere (`room_c(r, c)`, pockets, the lead pass), and room is kept to one decimal. On
+the test matches no two runners with any room share a value now; the ties left are runners with none (0 m², and then
+the same keep chance, as they should). The "free right now" area used for the *Long run* wording stays a property of
+the spot. `fit_room_threshold.py` measures the receiver's own room at real passes (passes without a tracked receiver
+are skipped), so ROOM_MIN_M2 and the keep curve must be refitted, and `score_usable.py` rerun. `run_scene` now also
+returns `V`. No rescore of movements: suggestions only (the saved suggestion columns follow at the final rescore).
+
+The *Pass attempted* rate differs between runners by a median of 0.05 points on the test matches, so at one decimal
+about half the pairs read the same. The numbers are not copied: the played model (AUC 0.63) mostly sees the pass
+(where it goes from the passer) and hardly the receiver. Not changed yet; see the reply of 2026-12-08 for options.
+
+**Set 11 (v11, first per-defender set).** 30 cases: real 100% (8 unsure), pulled 100% (10 unsure), opened space 100%
+(11 unsure), data issue 3.6% (R04: a player jumping around), marked defender right 92.3% (2 no, 4 unsure), missed 0%,
+contours 100% (4 unsure), suggestion 100%, contested 100%. R29 and R30: "great example". What the notes changed:
+
+| Theme | Cases | Change |
+|---|---|---|
+| Defender pulled by another attacker, not the credited mover | R13 (blue 10, not blue 55), R27 (blue 10, not carrier blue 8) | `OTHER_PULL_RULE` (off until the next rescore) and `scripts/check_other_pulls.py` |
+| Clip ends before the pass | R24 (a 0.8 s movement) | `PASS_SHOW_S` 2 → 4 s; a note above the pitch when the next pass is still after the clip |
+| Pass tighter than shown | R15 ("not a big deal") | not changed: one case; the fitted room threshold stays |
+| Tracking or tagging | R04, R08, R28 | not changed: data |
+
+`OTHER_PULL_RULE`: in scoring, `attribute_pull` also tests every other attacking outfield player (not the mover, not
+the player on the ball). If one who moved at least `OTHER_MIN_MOVE_M` (2 m) beyond his team's shift explains the
+defender's movement `OTHER_PULL_MARGIN` (1.25) times better than the mover does (same score: direction lined up ×
+closeness), the result is `"other"` and the defender isn't credited to this movement. It changes what scoring saves, so
+it is off until the next rescore: run `python scripts/check_other_pulls.py` first. Without rescoring, it flags every
+saved credit the rule would take away and compares the flags with the `dragged_correct` answers of every saved review
+set from the same pipeline version (`--margin`, `--min-move` to try other values). On the two test matches it flags
+6.4% of credits. If it removes the credits marked wrong without many marked right, set `OTHER_PULL_RULE = True` and
+`PIPELINE_VERSION = "v12"` in the notebook and rescore.
+
+Result on Ben's data (v11, 2026-12-07): of 79 decided review cases it flagged 1 of the 2 marked wrong (R27, not R13)
+and 20 of the 77 marked right (8 of 24 in the per-defender set 11, including R29, a "great example"). It takes far
+more right credits than wrong ones, so `OTHER_PULL_RULE` stays off. A pull that a different attacker caused
+(set 11 R13, R27: about 8% of decided per-defender cases) is listed as a known limitation instead.
+
+**Pass verdict tooltip (2026-12-07).** Clicking a verdict in the teammates table opens a short explanation for that
+runner, one per verdict (Open, Contested, Little room, Long run, Rarely tried, Against his run), quoting his numbers
+and the cutoffs the dashboard loaded (`thresholds()` sends `PASS_OPEN_P`, `PLAYED_MIN_P` and
+`PASSER_TURN_CONTEST_DEG` as `thr` with every play). It opens to the left of the verdict so it never covers the others;
+a click elsewhere or Esc closes it. The *Free room* header now reads "Free room he has once the pass reaches him:
+opened space around his spot that his team gets to first, clear of defenders (m²)". Free room uses pitch control (who
+gets there first) and defenders' current distance (3 m), so "once the pass reaches him" is an approximation of the
+arrival moment, not a forecast of where defenders will be.
 
 **Teammates table, final layout (2026-12-07).** The drop-down details are gone: the row says enough. Columns: #,
 Teammate, Share, Time to reach, First, Control, Pass reaches, Pass attempted, Free room, Possession held, Pass verdict

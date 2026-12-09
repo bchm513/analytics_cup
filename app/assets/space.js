@@ -72,9 +72,9 @@ function detailsHtml(b, areaM2) {
   if (has(areaM2)) li.push(`Opened space here (inside the contours): about ${areaM2} m²`);
   if (lab === "Long run onto it") li.push(`<b>Long run onto it</b>: about ${r.free_now_m2} m² around the spot is free ` +
       `of defenders now, but they get there before he can${has(r.t_run) ? ` (he needs ${r.t_run} s)` : ""}`);
-  else if (lab) li.push(`<b>Little free room</b>: about ${r.room_m2} m² of free opened space around the spot ` +
+  else if (lab) li.push(`<b>Little free room</b>: ${roomTxt(r.room_m2)} of his own around the spot ` +
       `(a realistic pass needs at least ${r.room_min ?? "the fitted"} m²)`);
-  else if (has(r.room_m2)) li.push(`Free room around the spot: about ${r.room_m2} m²` +
+  else if (has(r.room_m2)) li.push(`Free room once the pass reaches him: about ${r.room_m2} m²` +
       (has(r.keep) ? ` (the team keeps the ball ~${pct(r.keep)} of the time with this much)` : ""));
   if (model) li.push(`Similar passes reach him ${pct(r.p_success)} of the time ` +
                      `(<a href="#about-pass-success-model">pass-success model</a>)`);
@@ -252,15 +252,86 @@ function statusOf(b) {
   return ["Open", "good"];
 }
 
+// What the pass verdict means for this runner: a click on the verdict shows it (see the listener below). The cutoffs
+// come from the server (data.thr) so the text always matches the model the dashboard loaded.
+const roomTxt = m => m === undefined || m === null ? "– m² of free room" : (+m <= 0 ? "no free room" : `about ${m} m² of free room`);
+function verdictTip(b, thr) {
+  const r = (b && b.risk) || {};
+  const t = Object.assign({open_p: 0.7, played_min: 0.2, turn_deg: 120}, thr || {});
+  const has = v => v !== undefined && v !== null;
+  const nm = (b && b.name) || "him";
+  const [st] = statusOf(b);
+  const reach = has(r.p_success) ? `Similar passes reach ${nm} ${pct1(r.p_success)} of the time` : "";
+  const keep = !has(r.keep) ? "" : (has(r.room_m2) && +r.room_m2 <= 0
+    ? ` With no free room the team keeps the ball about ${pct1(r.keep)} of the time.`
+    : ` With that much room the team keeps the ball about ${pct1(r.keep)} of the time.`);
+  const min = has(r.room_min) ? `${r.room_min} m²` : "the fitted minimum";
+  let head, body;
+  if (st === "Against his run") {
+    head = "Against his run";
+    body = `The passer is running and would have to turn about ${r.passer_turn_deg ?? "–"}° to play this ball ` +
+           `(${t.turn_deg}° or more counts as contested). By the time he has turned, the moment has usually gone, ` +
+           `so it is harder than the percentages alone suggest.`;
+  } else if (st === "Long run") {
+    head = "Long run onto it";
+    body = `About ${r.free_now_m2 ?? "–"} m² around the spot is free of defenders right now, but it is a long way for ` +
+           `${nm}${has(r.t_run) ? ` (${r.t_run} s)` : ""}. Defenders get to most of it before he and the ball do, ` +
+           `leaving him ${roomTxt(r.room_m2)} once the pass reaches him, under the ${min} a realistic pass needs.` + keep;
+  } else if (st === "Little room") {
+    head = "Little free room";
+    body = `Once the pass reaches ${nm}, he has ${roomTxt(r.room_m2)} around him: opened space he gets to before ` +
+           `any defender, clear of them now. A realistic pass needs ${min}. He would receive it under pressure.` + keep;
+  } else if (st === "Rarely tried") {
+    head = "Rarely tried";
+    body = `Players attempt passes like this only ${pct1(r.p_played)} of the time (under ${pct1(t.played_min)} counts ` +
+           `as rare), so it is seldom a real option` + (reach ? `, even though, when tried, ${reach.charAt(0).toLowerCase() + reach.slice(1)}.` : ".");
+  } else if (st === "Contested") {
+    head = "Contested";
+    body = reach ? `${reach}, under the ${pct1(t.open_p)} we count as open: a defender is likely to cut it out or ` +
+                   `get to the spot first${has(r.lane_defenders) ? ` (${r.lane_defenders} in the pass's path)` : ""}.`
+                 : "A defender is likely to cut out the pass or beat him to the spot.";
+  } else {
+    head = "Open";
+    body = (reach ? `${reach} (${pct1(t.open_p)} or more counts as open)` : "Nothing flags this pass") +
+           (has(r.p_played) ? `, players attempt it ${pct1(r.p_played)} of the time` : "") +
+           (has(r.room_m2) ? `, and ${nm} has about ${r.room_m2} m² of free room once it reaches him.` : ".") + keep;
+  }
+  return `<b>${head}.</b> ${body}`;
+}
+const escAttr = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+// Click a pass verdict for what it means; click anywhere else (or Esc) to close it
+document.addEventListener("click", e => {
+  const pill = e.target.closest && e.target.closest(".pass-call[data-tip]");
+  let tip = document.getElementById("verdict-tip");
+  if (!pill) { if (tip && !e.target.closest("#verdict-tip")) tip.remove(); return; }
+  if (tip && tip.dataset.for === pill.dataset.key) { tip.remove(); return; }
+  if (!tip) { tip = document.createElement("div"); tip.id = "verdict-tip"; document.body.appendChild(tip); }
+  tip.dataset.for = pill.dataset.key;
+  tip.innerHTML = pill.dataset.tip;
+  // to the left of the verdict, so it never covers the other verdicts in the column; below it if there's no room
+  const b = pill.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+  if (b.left - w - 10 >= 4) {
+    tip.style.left = `${b.left + window.scrollX - w - 10}px`;
+    tip.style.top = `${Math.max(window.scrollY + 4, b.top + window.scrollY + b.height / 2 - h / 2)}px`;
+  } else {
+    tip.style.left = `${Math.max(8, b.left + window.scrollX)}px`;
+    tip.style.top = `${b.bottom + window.scrollY + 6}px`;
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { const t = document.getElementById("verdict-tip"); if (t) t.remove(); }
+});
+
 const BEN_COLS = [
   ["#", ""], ["Teammate", "Click a name to show his arrow on the pitch; again for the best projected runner"],
   ["Share", "His share of the usable space"], ["Time to reach", "Time to his best spot"],
   ["First", "Chance he gets there before every defender"], ["Control", "Attacking pitch control at his spot"],
   ["Pass reaches", "How often similar passes reach him (pass-success model)"],
   ["Pass attempted", "How often similar passes are attempted (played model)"],
-  ["Free room", "Free opened space next to his spot (m²)"],
+  ["Free room", "Free room he has once the pass reaches him: opened space around his spot that he gets to before any defender, clear of defenders now; each m² counts by how clearly he gets there first"],
   ["Possession held", "How often the team keeps the ball after a pass into that much room"],
-  ["Pass verdict", "Open, or why the pass is contested"]];
+  ["Pass verdict", "Open, or why the pass is contested. Click a verdict for what it means"]];
 
 function benTable(bens, f, data, chosen, expanded, areaOf) {
   // Always the same size, so the page never jumps: empty rows show a dash. Names select a runner and open his details.
@@ -276,7 +347,8 @@ function benTable(bens, f, data, chosen, expanded, areaOf) {
            `<td>${has(b.ctrl) ? pct1(b.ctrl) : "–"}</td>` +
            `<td>${has(r.p_success) ? pct1(r.p_success) : "–"}</td><td>${has(r.p_played) ? pct1(r.p_played) : "–"}</td>` +
            `<td>${has(r.room_m2) ? r.room_m2 + " m²" : "–"}</td><td>${has(r.keep) ? pct1(r.keep) : "–"}</td>` +
-           `<td><span class="pass-call ${cls}">${st}</span></td>`;
+           `<td><span class="pass-call ${cls}" role="button" title="Click for what this means" ` +
+           `data-key="${b.pid}-${b.other ? "o" : "m"}" data-tip="${escAttr(verdictTip(b, data && data.thr))}">${st}</span></td>`;
   };
   const row = (b, extra, share) => {
     const isChosen = chosen && chosen.pid === b.pid;      // the runner shown on the pitch

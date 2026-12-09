@@ -842,9 +842,10 @@ def score_run(ctx: MatchContext, run) -> dict:
     if PULL_RULES_IN_SCORING and dragged.any():
         car = ball_carrier(st, trk)
         car_col = None if car is None or car == int(run.player_id) else int(np.flatnonzero(trk.player_ids == car)[0])
+        others = [c for c in outfield(st["att"]) if c not in (j, car_col)] if OTHER_PULL_RULE else []
         for k in np.flatnonzero(dragged):
-            _, kind = attribute_pull(ctx, run.team_id, int(dfn[k]), [j], a, e, car_col)
-            if kind in ("left", "ball"):
+            _, kind = attribute_pull(ctx, run.team_id, int(dfn[k]), [j], a, e, car_col, others)
+            if kind in ("left", "ball", "other"):
                 dragged[k] = False
     # Keepers are never part of the drawing scheme
     dragged = dragged & np.array([ctx.role.get(trk.player_ids[k]) != "GK" for k in dfn], bool)
@@ -914,6 +915,12 @@ LEFT_MAX_MOVE_M = 2.0
 
 PULL_RULES_IN_SCORING = True
 
+OTHER_PULL_RULE = False
+
+OTHER_PULL_MARGIN = 1.25
+
+OTHER_MIN_MOVE_M = 2.0
+
 def ball_carrier(st, trk):
     """The attacker on the ball (closest to it, within CARRIER_R_M), or None."""
     P, ball = st["pos"], st["ball"]
@@ -923,13 +930,16 @@ def ball_carrier(st, trk):
     k = int(np.nanargmin(d))
     return int(trk.player_ids[st["att"][k]]) if d[k] <= CARRIER_R_M else None
 
-def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None):
+def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None, other_cols=()):
     """Who (if anyone) pulled defender d_col between frames w0 and i, judged from how he moved.
     Returns (player_id or None, kind): kind "pulled" (a mover's movement explains it), "ball" (he moved to press the
     ball: credited to the player on the ball), "left" (he didn't track back: his spot moved away from him more than
     he moved away from it, so nobody pulled him) or "none" (no candidate within ATTR_MAX_M moved in a way that
     explains it). Candidates are scored by how well their own movement lines up with
-    the defender's (relative to each team's shift) and how close they stayed to him."""
+    the defender's (relative to each team's shift) and how close they stayed to him.
+    other_cols: other attackers (not movers) to test too. If one of them, having moved at least OTHER_MIN_MOVE_M
+    himself, explains the defender's movement OTHER_PULL_MARGIN times better than the best candidate, kind is
+    "other" and the player is that teammate: someone else pulled him."""
     trk = ctx.trk
     if i - w0 < ATTR_MIN_FRAMES:
         return None, "pulled"
@@ -971,6 +981,22 @@ def attribute_pull(ctx, team, d_col, cand_cols, w0, i, carrier_col=None):
         if score > best_score:
             best, best_score = c, score
             kind = "ball" if c == carrier_col else "pulled"
+    o_best, o_score = None, 0.0
+    for c in other_cols:
+        if c is None or c in cand_cols or c == carrier_col or np.isnan(P0[c, 0]) or np.isnan(P1[c, 0]):
+            continue
+        to = (P1[c] - P0[c]) - shift(s1["att"], c)
+        if np.linalg.norm(to) < OTHER_MIN_MOVE_M:                          # standing still explains nothing
+            continue
+        dist = float(np.nanmean(np.linalg.norm(seg[:, d_col] - seg[:, c], axis=1)))
+        if dist > ATTR_MAX_M:
+            continue
+        cos = float(disp @ to / (np.linalg.norm(disp) * np.linalg.norm(to) + 1e-9))
+        score = max(cos, 0.0) * np.exp(-dist / ATTR_DIST_M)
+        if score > o_score:
+            o_best, o_score = c, score
+    if o_best is not None and o_score > OTHER_PULL_MARGIN * best_score:   # a teammate explains it better
+        return int(trk.player_ids[o_best]), "other"
     if best is None:                       # nobody close by moved in a way that explains it
         return None, "none"
     return int(trk.player_ids[best]), kind
@@ -1370,7 +1396,7 @@ PAD_BEFORE_SHARE = 2 / 3
 
 PASS_AFTER_S = 2.0
 
-PASS_SHOW_S = 2.0
+PASS_SHOW_S = 4.0
 
 PAUSE_START_S, PAUSE_PEAK_S = 0.8, 2.5
 
@@ -1478,16 +1504,23 @@ def keep_chance(room):
     """Chance the team still has the ball shortly after a pass into a spot with this much free room (m²)."""
     return float(np.interp(room, ROOM_KEEP_X, ROOM_KEEP_Y))
 
-def free_room(grid, pc, spot, d_def, opened=None, need_control=True):
+def free_room(grid, pc, spot, d_def, opened=None, need_control=True, margin=None):
     """Area (m²) of the connected free patch around `spot`: inside the opened space (opened >= ROOM_FRAC of its peak;
     skipped when `opened` is None), attackers control it (pc >= ROOM_PC) and no defender is within DEF_CLEAR_M (`d_def`,
     each grid point's distance to the nearest defender), within ROOM_R_MAX_M. `pc` covers every grid point (0 where
     not computed). The spot itself may sit just off such a patch (he takes the ball into it): the largest patch
-    touching ROOM_REACH_M around the spot counts. 0 when there is none."""
+    touching ROOM_REACH_M around the spot counts. 0 when there is none.
+    margin (per grid point, seconds: the quickest defender's arrival minus this receiver's): the room is then his own,
+    not his team's (review set 12: two runners into the same spot showed the same room). Each cell of the free patch
+    counts by his chance of getting there before any defender (1 / (1 + exp(-margin / ARRIVAL_SIGMA)): a half for a
+    dead heat, nearly all of it with a clear lead, little when defenders are clearly closer), so a runner who is too
+    far away has very little room, never exactly the same as another's."""
     from scipy.ndimage import label
     spot = np.asarray(spot, float)
     near = np.linalg.norm(grid.points - spot, axis=1) <= ROOM_R_MAX_M
     mask = near & (d_def >= DEF_CLEAR_M)
+    if margin is not None:
+        margin = np.asarray(margin, float)
     if need_control:                       # without it: free of defenders right now, whoever gets there first
         mask &= np.nan_to_num(pc, nan=0.0) >= ROOM_PC
     if opened is not None:
@@ -1497,7 +1530,17 @@ def free_room(grid, pc, spot, d_def, opened=None, need_control=True):
     touch = np.unique(lab[(np.linalg.norm(grid.points - spot, axis=1) <= ROOM_REACH_M) & (lab > 0)])
     if not len(touch):
         return 0.0
+    if margin is not None:
+        w = 1 / (1 + np.exp(-margin / ARRIVAL_SIGMA))
+        return float(max(w[lab == k].sum() for k in touch) * grid.cell_area)
     return float(max((lab == k).sum() for k in touch) * grid.cell_area)
+
+def receiver_margin(P, V, col, dfn, points):
+    """Per point: the quickest defender's arrival time minus this receiver's (seconds; positive = he gets there first).
+    The `margin` free_room takes for one receiver's own room."""
+    t_his = arrival_times(P[[col]], V[[col]], points)[0]
+    t_def = arrival_times(P[dfn], V[dfn], points).min(0) if len(dfn) else np.full(len(points), 99.0)
+    return t_def - t_his
 
 def room_at(grid, P, V, att, dfn, ball, spot, opened=None):
     """free_room with pitch control computed only near the spot (for scripts and checks outside a scene)."""
@@ -1534,7 +1577,17 @@ PASS_MODEL = None
 
 PASS_FEATURES = ["pass_m", "lane_margin", "spot_margin", "lane_defenders", "passer_turn_deg", "turn_deg",
                  "near_def_spot", "near_def_ball", "forward", "lateral", "spot_x", "line_dist", "def_near_spot",
-                 "def_near_line", "recv_speed"]
+                 "def_near_line", "recv_speed",
+                 # 2026-12-09, so the models tell runners apart (two runners into one spot showed the same numbers):
+                 "recv_dist", "t_run", "recv_closing", "timing", "def_closing_ball", "spot_wide", "xt_gain"]
+
+CHOICE_EXTRA = ["reach", "reach_gap", "xt_gap"]
+
+PASS_MODEL_FEATURES = None
+
+CHOICE_FEATURES = None
+
+PASSER_PRESSURE_M = 10.0
 
 PASS_OPEN_P = 0.70
 
@@ -1564,13 +1617,13 @@ def pass_played(feats: dict) -> float:
     """Chance a player would choose a pass with these features among his options (NaN without the model)."""
     if CHOICE_MODEL is None:
         return float("nan")
-    X = pd.DataFrame([{k: feats[k] for k in PASS_FEATURES}])
+    X = pd.DataFrame([{k: feats.get(k, np.nan) for k in (CHOICE_FEATURES or PASS_FEATURES)}])
     return float(np.clip(CHOICE_MODEL.predict(X)[0], 0.0, 1.0))
 
 def pass_success(feats: dict) -> float:
     """Chance a pass with these features succeeds: the fitted PASS_MODEL, or a stand-in from the lane and spot."""
     if PASS_MODEL is not None:
-        X = pd.DataFrame([{k: feats[k] for k in PASS_FEATURES}])
+        X = pd.DataFrame([{k: feats.get(k, np.nan) for k in (PASS_MODEL_FEATURES or PASS_FEATURES)}])
         return float(np.clip(PASS_MODEL.predict(X)[0], 0.01, 0.99))
     return float(np.clip((1 - feats["_p_lane"]) * (1 - feats["_p_spot"]), 0.01, 0.99))
 
@@ -1581,14 +1634,44 @@ def pass_long_risk(dist):
 
 PASSER_TURN_CONTEST_DEG = 120.0
 
-def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
+def pass_reach_raw(feats: dict) -> float:
+    """The pass-success trees' own output, before calibration (the scale the played model's comparison with the other
+    options was fitted on); NaN without the model."""
+    if PASS_MODEL is None or not hasattr(PASS_MODEL, "model"):
+        return float("nan")
+    X = pd.DataFrame([{k: feats.get(k, np.nan) for k in (PASS_MODEL_FEATURES or PASS_FEATURES)}])
+    return float(np.clip(PASS_MODEL.model.predict(X)[0], 0.01, 0.99))
+
+def value_at(ctx):
+    """xThreat at any point (the value of the nearest grid cell), for pass_risk's xt_gain."""
+    pts = ctx.grid.points
+    return lambda xy: float(ctx.value_grid[np.argmin(((pts - np.asarray(xy, float)) ** 2).sum(1))])
+
+def pass_options(P, V, dfn, ball, cols, passer_col=None, value_fn=None):
+    """The passer's options at this moment, as SkillCorner lists them: a pass to where each teammate is now. Each with
+    the success trees' raw output and the xThreat gain, for the played model's comparison (pass_risk `others`)."""
+    ks = [int(k) for k in cols if k != passer_col and not np.isnan(P[k]).any()]
+    fs = [pass_risk(P, V, dfn, ball, k, P[k], passer_col, value_fn=value_fn, features_only=True) for k in ks]
+    if not ks:
+        return []
+    if PASS_MODEL is not None and hasattr(PASS_MODEL, "model"):     # one call for all of them (it's per frame)
+        X = pd.DataFrame([{n: f.get(n, np.nan) for n in (PASS_MODEL_FEATURES or PASS_FEATURES)} for f in fs])
+        reach = np.clip(PASS_MODEL.model.predict(X), 0.01, 0.99)
+    else:
+        reach = np.full(len(ks), np.nan)
+    return [dict(col=k, reach=float(r), xt=f.get("xt_gain", np.nan)) for k, r, f in zip(ks, reach, fs)]
+
+def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None, value_fn=None, others=None, features_only=False):
     """How hard is it to get the ball to `spot` for teammate r_col right now? The whole pass, not just the race:
       lane   the pass's path: the best margin any defender has to reach a point on it before the ball
              (seconds; positive = the ball gets there first), shown as the chance he cuts it out;
       spot   the receiver can take the ball once both he and the ball are there (his time includes turning if he is
              running the other way); margin over the quickest defender to the spot, shown as the chance he's beaten.
     Contested when a defender reaches the ball's path more than LANE_MARGIN_S before it, or the spot more than
-    SPOT_MARGIN_S before the receiver can take the ball there. Returns the numbers shown when the star is clicked."""
+    SPOT_MARGIN_S before the receiver can take the ball there. Returns the numbers shown when the star is clicked.
+    value_fn: xThreat at a point (value_at), for xt_gain. others: the passer's other options now (pass_options), so
+    the played model can compare this one with them (NaN without either). features_only: just the features (no
+    models), for pass_options."""
     spot = np.asarray(spot, float)
     dist = float(np.linalg.norm(spot - ball))
     # the passer has to face the pass first: extra time if he is running away from it
@@ -1624,6 +1707,16 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
     else:
         lane_margin, p_lane, in_lane = 99.0, float(pass_long_risk(dist)), 0
     p_spot = float(sig(spot_margin + SPOT_MARGIN_S))
+    recv_dist = float(np.linalg.norm(to))
+    recv_closing = float(v @ to / (recv_dist + 1e-9)) if recv_dist > 0.5 else 0.0   # his speed toward the spot
+    def_closing = 0.0                              # pressure on the passer: the fastest defender closing on the ball
+    if len(dfn):
+        to_b = ball[None] - P[dfn]
+        d_b = np.linalg.norm(to_b, axis=1)
+        close = (d_b < PASSER_PRESSURE_M) & (d_b > 0.1)
+        if close.any():
+            def_closing = float(max(0.0, ((V[dfn][close] * to_b[close]).sum(1) / d_b[close]).max()))
+    xt_gain = float(value_fn(spot) - value_fn(ball)) if value_fn is not None else float("nan")
     near_spot = float(np.linalg.norm(P[dfn] - spot, axis=1).min()) if len(dfn) else 30.0
     near_ball = float(np.linalg.norm(P[dfn] - ball, axis=1).min()) if len(dfn) else 30.0
     if len(dfn):                                   # how close defenders stand to the straight line of the pass
@@ -1640,8 +1733,19 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
                  turn_deg=ang, near_def_spot=min(near_spot, 30.0), near_def_ball=min(near_ball, 30.0),
                  forward=float(spot[0] - ball[0]), lateral=float(abs(spot[1] - ball[1])), spot_x=float(spot[0]),
                  line_dist=min(line_dist, 30.0), def_near_spot=def_near_spot, def_near_line=def_near_line,
-                 recv_speed=float(np.linalg.norm(V[r_col])), _p_lane=p_lane, _p_spot=p_spot)
+                 recv_speed=float(np.linalg.norm(V[r_col])), recv_dist=recv_dist, t_run=float(min(t_run, 15.0)),
+                 recv_closing=recv_closing, timing=float(np.clip(t_ball - t_run, -10, 10)),
+                 def_closing_ball=def_closing, spot_wide=float(abs(spot[1])), xt_gain=xt_gain,
+                 _p_lane=p_lane, _p_spot=p_spot)
+    if features_only:
+        return feats
     p_ok = pass_success(feats)
+    reach = pass_reach_raw(feats)
+    rest = [o for o in (others or []) if o["col"] != r_col]
+    feats.update(reach=reach,
+                 reach_gap=reach - max(o["reach"] for o in rest) if rest else float("nan"),
+                 xt_gap=xt_gain - np.nanmax([o["xt"] for o in rest]) if rest and np.isfinite([o["xt"] for o in rest]).any()
+                 else float("nan"))
     if PASS_MODEL is not None:
         contested = bool(p_ok < PASS_OPEN_P)
     else:
@@ -1657,7 +1761,7 @@ def pass_risk(P, V, dfn, ball, r_col, spot, passer_col=None):
                 lane_cut=bool(p_lane > LANE_CONTEST_P), spot_beaten=bool(spot_margin < -SPOT_MARGIN_S),
                 p_success=round(p_ok, 3), model=PASS_MODEL is not None, against_run=against_run,
                 p_played=None if p_played != p_played else round(p_played, 3), rare=rare,
-                features={k: round(float(feats[k]), 3) for k in PASS_FEATURES}, contested=contested)
+                features={k: round(float(feats[k]), 3) for k in PASS_FEATURES + CHOICE_EXTRA}, contested=contested)
 
 def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free_floor=0.0, pockets=False,
                      offside=False, exclude_carrier=False, center_target=False) -> dict | None:
@@ -1728,9 +1832,12 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     car = ball_carrier(st, trk)
     passer = next((k for k in st["att"] if int(trk.player_ids[k]) == car), None) if car is not None else None
 
+    vfn = value_at(ctx)
+    options = pass_options(P, V, st["dfn"], ball, st["att"], passer, vfn)   # what else the passer could play now
+
     def prisk(r, c):                        # see pass_risk: lane, spot race, turns, and the chance it works
         if (r, c) not in risk:
-            risk[(r, c)] = pass_risk(P, V, st["dfn"], ball, int(att[r]), pts[c], passer)
+            risk[(r, c)] = pass_risk(P, V, st["dfn"], ball, int(att[r]), pts[c], passer, vfn, options)
         return risk[(r, c)]
 
     def is_contested(r, c):
@@ -1739,16 +1846,16 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     pass_aware = set(np.argsort(-benefit)[:PASS_AWARE_TOP].tolist()) if W_PASS > 0 else set()
     room_cache = {}
 
-    def room_c(c):                          # free room next to cell c (see free_room), cached
-        if c not in room_cache:
-            room_cache[c] = free_room(ctx.grid, pc, pts[c], d_def, opened)
-        return room_cache[c]
+    def room_c(r, c):                       # teammate r's own free room next to cell c (see free_room), cached
+        if (r, c) not in room_cache:
+            room_cache[(r, c)] = free_room(ctx.grid, pc, pts[c], d_def, opened, margin=t_def - t_att[r])
+        return room_cache[(r, c)]
 
     def free_now_c(c):                      # free of defenders right now, whoever gets there first (for the wording:
         return free_room(ctx.grid, pc, pts[c], d_def, opened, need_control=False)   # a long run vs no room)
 
     def quality(r, c):                      # chance the pass works x chance the team keeps it there
-        return prisk(r, c)["p_success"] ** W_PASS * keep_chance(room_c(c)) ** W_ROOM
+        return prisk(r, c)["p_success"] ** W_PASS * keep_chance(room_c(r, c)) ** W_ROOM
 
     def pick(r, row, mask=None):            # a teammate's spot: the best cell, or the middle of his best area, then
         row = row if mask is None else row * mask   # the easiest pass among the best cells there (passer's view)
@@ -1772,7 +1879,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     best_c = np.array([pick(r, score[r]) for r in range(len(att))])    # each teammate's best spot
     rows = np.arange(len(att))
     pass_p = np.array([prisk(r, c)["p_success"] if r in pass_aware else 1.0 for r, c in zip(rows, best_c)])
-    rooms = np.array([room_c(int(c)) for c in best_c])
+    rooms = np.array([room_c(r, int(c)) for r, c in zip(range(len(att)), best_c)])
     keep = np.array([keep_chance(rm) for rm in rooms])
     ranking = pd.DataFrame({"player_id": trk.player_ids[att], "col": att, "benefit": benefit,
                             "share": benefit / max(benefit.sum(), 1e-12),
@@ -1793,7 +1900,7 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     ranking["tight"] = ranking.room_m2 < ROOM_MIN_M2
     ranking["contested"] = ranking.contested.astype(bool) | ranking.tight
     cell_of_row = {int(col): int(best_c[pos_of[int(col)]]) for col in ranking.col}
-    ranking["risk"] = [dict(rk, room_m2=round(float(rm), 0), tight=bool(t), keep=round(float(kp), 3),
+    ranking["risk"] = [dict(rk, room_m2=round(float(rm), 1), tight=bool(t), keep=round(float(kp), 3),
                             room_min=round(ROOM_MIN_M2, 0), free_now_m2=round(free_now_c(cell_of_row[int(col)]), 0))
                        for rk, rm, t, kp, col in zip(ranking.risk, ranking.room_m2, ranking.tight, ranking.keep,
                                                      ranking.col)]
@@ -1816,8 +1923,8 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
         r, c, q = best
         value = float(opened[m].sum() * cell_area)
         pocket_quality.append(dict(col=int(att[r]), player_id=int(trk.player_ids[att[r]]), cell=int(c),
-                                   p=round(float(prisk(r, c)["p_success"]), 3), room_m2=round(room_c(c), 0),
-                                   keep=round(keep_chance(room_c(c)), 3), tight=bool(room_c(c) < ROOM_MIN_M2),
+                                   p=round(float(prisk(r, c)["p_success"]), 3), room_m2=round(room_c(r, c), 1),
+                                   keep=round(keep_chance(room_c(r, c)), 3), tight=bool(room_c(r, c) < ROOM_MIN_M2),
                                    free_now_m2=round(free_now_c(c), 0), rare=bool(prisk(r, c).get("rare")),
                                    played=prisk(r, c).get("p_played"),
                                    value=value, worth=value * q))
@@ -1864,10 +1971,10 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
     if clear >= LEAD_MIN_CLEAR_M:
         d_lead = min(clear - LEAD_STEP_M, LEAD_MAX_M)
         s_ = start + u * d_lead
-        rk = pass_risk(P, V, st["dfn"], ball, int(att[r0]), s_, passer)
+        rk = pass_risk(P, V, st["dfn"], ball, int(att[r0]), s_, passer, vfn, options)
         if rk["p_success"] >= LEAD_MIN_P:
             rk = dict(rk, lead=True, lead_m=round(d_lead, 1), clear_m=round(clear, 1), tight=False,
-                      room_m2=round(free_room(ctx.grid, pc, s_, d_def), 0),
+                      room_m2=round(free_room(ctx.grid, pc, s_, d_def, margin=t_def - t_att[r0]), 1),
                       from_x=round(float(start[0]), 1), from_y=round(float(start[1]), 1))
             i0 = ranking.index[0]
             ranking.loc[i0, ["tx", "ty", "lead_m"]] = [float(s_[0]), float(s_[1]), float(d_lead)]
@@ -1890,12 +1997,12 @@ def find_beneficiary(ctx, run, i, created, exclude_pids=(), core_frac=None, free
             c = pick(r, score[r], m)
             pid = int(trk.player_ids[att[r]])
             used.add(pid)
-            room = free_room(ctx.grid, pc, pts[c], d_def, opened)
+            room = room_c(r, c)
             found_pockets.append(dict(player_id=pid, name=mins["name"].get(pid, str(pid)), col=int(att[r]),
                                       tx=float(pts[c, 0]), ty=float(pts[c, 1]), time_s=float(t_att[r, c]),
                                       ease=float(ease[r, c]),
                                       contested=is_contested(r, c) or room < ROOM_MIN_M2,
-                                      risk=dict(risk[(r, c)], room_m2=round(room, 0), tight=room < ROOM_MIN_M2,
+                                      risk=dict(risk[(r, c)], room_m2=round(room, 1), tight=room < ROOM_MIN_M2,
                                                 keep=round(keep_chance(room), 3), free_now_m2=round(free_now_c(c), 0),
                                                 room_min=round(ROOM_MIN_M2, 0)),
                                       score=float(sub[r, c]), pocket_share=float(opened[m].sum() / tot),
@@ -1944,7 +2051,7 @@ def run_scene(ctx, run, i, with_created=False):
     a, e = int(run.idx_start), int(run.idx_end)
     exp = expected_from_start(ctx, drag_cols, i, run.team_id, a, st) if drag_cols else np.zeros((0, 2))
     trail = trk.pos[a:min(i, e) + 1, j] * st["sign"] if i >= a else np.zeros((0, 2))
-    scene = dict(P=P, att=st["att"], dfn=st["dfn"], ball=ball, runner=P[j], pc=pc, trail=trail,
+    scene = dict(P=P, V=V, att=st["att"], dfn=st["dfn"], ball=ball, runner=P[j], pc=pc, trail=trail,
                  drag_now=P[drag_cols] if drag_cols else np.zeros((0, 2)), drag_exp=exp)
     if with_created:
         scene["created"] = np.zeros(len(g.points))

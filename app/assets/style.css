@@ -273,3 +273,10 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 /* two-line headers keep the eleven columns within the panel */
 .moment-wrap .bentable th { white-space: normal; vertical-align: bottom; line-height: 1.15; max-width: 74px; }
 .moment-wrap .bentable th:nth-child(2) { max-width: none; }
+
+/* the pass verdict: click for what it means */
+.pass-call[data-tip] { cursor: pointer; }
+.pass-call[data-tip]:hover { box-shadow: 0 0 0 1px rgba(31, 42, 36, 0.25); }
+#verdict-tip { position: absolute; z-index: 1000; max-width: 320px; background: #fff; color: #1f2a24;
+  border: 1px solid #cfd8d2; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  padding: 8px 10px; font-size: 12.5px; line-height: 1.4; text-align: left; white-space: normal; }

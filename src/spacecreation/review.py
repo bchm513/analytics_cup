@@ -31,11 +31,11 @@ DEFAULT_QUESTIONS = [
          text="Does the tracking look wrong (a missing, frozen or ghost player)?"),
     # stage "revealed": answered with the model on screen
     dict(id="dragged_correct", stage="revealed", compare=None,
-         text="Were the defenders the model marks as pulled really pulled by this movement?"),
+         text="Was the marked defender really pulled by this movement?"),
     dict(id="missed_defender", stage="revealed", compare=None,
          text="Did the model miss a defender who was pulled?"),
     dict(id="space_correct", stage="revealed", compare=None,
-         text="Is the marked space (the contours) the space that actually opened?"),
+         text="Is the marked space (the contours) the space his pull actually opened?"),
     dict(id="suggestion_sensible", stage="revealed", compare=None,
          text="Is the suggested teammate (the star) a sensible runner into that space?"),
     dict(id="contested_correct", stage="revealed", compare=None,
@@ -90,6 +90,9 @@ def root(core) -> Path:
 RENAMED = {  # wording changes to built-in questions, applied to an existing checklist (same id, so answers carry over)
     "Is this a real movement off the ball (not tracking jitter, not just following the team)?":
         "Is this a real movement (not tracking jitter, not just following the team)?",
+    # review set 11 on: each case is one runner and one pulled defender
+    "Were the defenders the model marks as pulled really pulled by this movement?": "Was the marked defender really pulled by this movement?",
+    "Is the marked space (the contours) the space that actually opened?": "Is the marked space (the contours) the space his pull actually opened?",
 }
 
 
@@ -132,7 +135,7 @@ def list_sets(core) -> list[str]:
 
 def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None, clock=None,
             settled: float | None = 3.0, fresh_only: bool = True, team_plays=None, team_share: float = 0.2,
-            include_uncredited: bool = False) -> str:
+            include_uncredited: bool = False, per_defender: bool = True) -> str:
     """Draw a fresh sample across every loaded match. By default every case is something the model credits with
     space, so it has contours to judge: individual movements (the most space, then random ones) and, if
     `team_plays(match_id)` is given, about `team_share` team plays. With `include_uncredited`, it also draws movements
@@ -210,6 +213,17 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
         "stratum": S.stratum.values, "n_dragged": S.n_dragged.values,
         "created_opp_half": S.created_opp_half.fillna(0).values,
         "runner_detected": (S.runner_detected.values if "runner_detected" in S else np.nan)})
+    if per_defender:
+        # One runner and one pulled defender per case (review set 10, Ben): a movement that pulled several defenders
+        # becomes a case about one of them, picked at random; the dashboard shows that pull and the space it opened
+        # alone. Movements the model didn't credit have no defender to mark.
+        picks = []
+        for dr in S.dragged_ids if "dragged_ids" in S else [[]] * len(S):
+            ids = [int(d) for d in (dr if isinstance(dr, (list, tuple, np.ndarray)) else [])]
+            ids = [d for d in ids if (core.mins.role.get(d) if "role" in core.mins else None) != "GK"] or ids
+            picks.append(int(rng.choice(ids)) if ids else -1)
+        rows["defender_id"] = picks
+        rows["defender"] = [names.get(d, str(d)) if d > 0 else "" for d in picks]
     if n_team:
         TP = TP.sort_values("space", ascending=False)
         top_k = int(round(n_team * 0.35))
@@ -272,6 +286,12 @@ def event_clock(core):
 def model_call(case) -> str:
     """What the model decided for a case, shown when it is revealed (so an empty pitch isn't mistaken for a bug)."""
     n = int(case.n_dragged) if pd.notna(case.n_dragged) else 0
+    did = case.get("defender_id") if hasattr(case, "get") else None
+    if did is not None and pd.notna(did) and int(did) > 0 and n > 0:
+        who = str(case.get("defender") or "this defender")
+        others = f" (one of the {n} defenders it pulled; the others aren't shown)" if n > 1 else ""
+        return (f"The model credits this movement with pulling **{who}**{others}. The circle, the line and the contours "
+                "show his pull alone and the space it opened; the suggestion is the best runner into that space.")
     sp = float(case.created_opp_half) if pd.notna(case.created_opp_half) else 0.0
     if n == 0:
         return "The model credits **no pulled defender** for this movement, so there is no space or suggestion to show."

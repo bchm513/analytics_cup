@@ -1,9 +1,10 @@
 """Fit ROOM_MIN_M2: how much free room a suggested spot needs before the pass into it is realistic.
 
 Review set 7 found suggestions into openings so small that a pass there wasn't realistic, even when the pass itself
-would likely arrive. "Room" is the free part of the opened space around a spot (core.free_room: one connected patch
-inside the opened space's outermost contour that the attacking team controls, with no defender within DEF_CLEAR_M,
-within ROOM_R_MAX_M). For every credited movement whose team's next pass went into the space it opened, this script
+would likely arrive. "Room" is the receiver's own free part of the opened space around a spot (core.free_room with his
+margin: one connected patch inside the opened space's outermost contour that his team controls, with no defender
+within DEF_CLEAR_M, within ROOM_R_MAX_M, each square meter counted by his chance of getting there before any defender;
+review set 12: the team-wide version gave two runners into the same spot the same room). For every credited movement whose team's next pass went into the space it opened, this script
 measures the room at the pass's target at the moment it was played, and whether the passing team still had the ball
 ROOM_KEEP_S after it arrived (completed and kept). The threshold is the room below which those
 passes mostly fail (the kept rate, smoothed to rise with room, is under ROOM_TARGET = 50%). Players rarely pass into
@@ -44,8 +45,9 @@ PASS_AFTER_END_S = 2.0     # a pass up to this long after the movement ends stil
 
 
 def collect(core, loader, min_space):
-    """One row per credited movement whose team's next pass went into the space it opened: the room at the pass's
-    target (core.free_room, from the movement's scene at the moment of the pass) and whether the ball was kept."""
+    """One row per credited movement whose team's next pass went into the space it opened: the receiver's own room at
+    the pass's target (core.free_room with his margin over the defenders, from the movement's scene at the moment of
+    the pass) and whether the ball was kept."""
     R = core.RUNS
     R = R[R.kind.isin(["off_ball", "carry"]) & (R.n_dragged > 0) & (R.created_opp_half.fillna(0) > min_space)]
     if "set_piece" in R:
@@ -76,7 +78,11 @@ def collect(core, loader, min_space):
                 continue                                   # the pass didn't go into the opened space
             dfn = [k for k in sc["dfn"] if not np.isnan(sc["P"][k, 0])]
             d_def = np.linalg.norm(g.points[:, None] - sc["P"][dfn][None], axis=-1).min(1)
-            room = core.free_room(g, sc["pc"], spot, d_def, opened)
+            rc = np.flatnonzero(trk.player_ids == int(r.target_id)) if pd.notna(r.target_id) else []
+            if not len(rc) or np.isnan(sc["P"][rc[0], 0]):
+                continue                                   # the receiver's own room needs the receiver
+            margin = core.receiver_margin(sc["P"], sc["V"], int(rc[0]), dfn, g.points)
+            room = core.free_room(g, sc["pc"], spot, d_def, opened, margin=margin)
             j = trk.idx(int(r.frame_rec)) if pd.notna(r.frame_rec) else -1
             later = min(j + keep_n, len(trk.frames) - 1) if j >= 0 else -1
             kept = bool(r.completed) and later >= 0 and int(trk.poss_team[later]) == int(run.team_id)
@@ -163,7 +169,8 @@ def main():
     lines = [f"# Room threshold ({time.strftime('%Y-%m-%d %H:%M')})", "",
              f"Room = free part of the opened space around a pass's target (inside its outermost contour, attacking "
              f"pitch control >= {core.ROOM_PC}, no defender within {core.DEF_CLEAR_M:.0f} m, one connected patch within "
-             f"{core.ROOM_R_MAX_M:.0f} m), measured when the pass was played. Kept = completed and the passing team "
+             f"{core.ROOM_R_MAX_M:.0f} m), each square meter counted by the receiver's chance of getting there before any "
+             f"defender (his own room), measured when the pass was played. Kept = completed and the passing team "
              f"still had the ball {core.ROOM_KEEP_S:.0f} s after it arrived. {len(D):,} passes into space a credited "
              f"movement opened, from {D.match_id.nunique()} matches; "
              f"{D.kept.mean():.0%} kept overall.", "",

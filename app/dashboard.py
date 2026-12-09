@@ -295,10 +295,21 @@ def r2(v):
 # ---------------------------------------------------------------------------------------------------------------------
 # Server-side analysis (once per play)
 # ---------------------------------------------------------------------------------------------------------------------
-def analyse_play(idx):
-    if idx in PLAYS:
-        return PLAYS[idx]
+def thresholds():
+    """The cutoffs the pass verdicts use, as loaded (the tooltip on a verdict quotes them)."""
+    return dict(open_p=float(core.PASS_OPEN_P), played_min=float(core.PLAYED_MIN_P),
+                turn_deg=float(core.PASSER_TURN_CONTEST_DEG))
+
+
+def analyse_play(idx, defender=None):
+    """Everything about one movement. With `defender`, only that pulled defender counts: the circles, the line and
+    the space are his alone (the blind review grades one runner and one defender at a time)."""
+    key = (idx, defender)
+    if key in PLAYS:
+        return PLAYS[key]
     run = next(core.RUNS.loc[[idx]].itertuples())
+    if defender is not None:
+        run = run._replace(dragged_ids=[int(defender)])
     c = CTX.get(run.match_id)
     ov = core.overlap_analysis(c, run)
     peak, _ = core.space_peak(c, run)
@@ -309,7 +320,7 @@ def analyse_play(idx):
     play = dict(run=run, ov=ov, peak=peak, vac=vac, pinfo=pinfo, gmax=gmax, gpeak=gpeak, match=int(run.match_id))
     if len(PLAYS) >= 6:
         PLAYS.pop(next(iter(PLAYS)))
-    PLAYS[idx] = play
+    PLAYS[key] = play
     return play
 
 
@@ -339,7 +350,7 @@ def stage_text(i, a, e, cut, peak):
 CONTOUR_LEAD_S = 2.0   # see precompute_play: how far before the start to look for space in short windows
 
 
-def contour_notice(n_dragged, has_space, has_usable, lead=False, detected=None, team=False):
+def contour_notice(n_dragged, has_space, has_usable, lead=False, detected=None, team=False, pass_note=None):
     """A note above the pitch saying why a play has no (or only faint) contours, so it isn't mistaken for a bug."""
     what = "team play" if team else "movement"
     notes = []
@@ -356,11 +367,23 @@ def contour_notice(n_dragged, has_space, has_usable, lead=False, detected=None, 
         notes.append("Contours start before the movement because its window is short.")
     if detected is not None and detected == detected and detected < 0.5:
         notes.append(f"Tracking is patchy here: the mover is on camera in {detected:.1%} of frames.")
+    if pass_note:
+        notes.append(pass_note)
     return " ".join(notes) or None
 
 
-def precompute_play(idx):
-    play = analyse_play(idx)
+def pass_notice(trk, e, cut, last):
+    """When the clip ends before the team's next pass (review set 11, R24), say so, so a missing pass isn't a bug."""
+    if cut is None:
+        return "His team doesn't play another pass in the data after this movement, so the clip shows no pass."
+    if cut > last:
+        return (f"His team's next pass comes {(cut - e) / core.FPS:.1f} s after the movement ends, after the end "
+                "of this clip.")
+    return None
+
+
+def precompute_play(idx, defender=None):
+    play = analyse_play(idx, defender)
     run, ov, vac, pinfo = play["run"], play["ov"], play["vac"], play["pinfo"]
     c = CTX.get(play["match"])
     trk, g = c.trk, c.grid
@@ -471,14 +494,15 @@ def precompute_play(idx):
         sk_run = dict(x0=float(v.sk_x_start), y0=float(v.sk_y_start), x1=float(v.sk_x_end), y1=float(v.sk_y_end),
                       pos=pos.get(f0, 0) if f0 >= idxs[0] else 0,
                       label=f"SkillCorner: {str(v.sk_subtype).replace('_', ' ')} run")
-    return dict(kind="play", sk_run=sk_run, key=dict(match=play["match"], team=team, frames=idxs), title=f"{name(run.player_id)}: {kind}",
+    return dict(kind="play", thr=thresholds(), sk_run=sk_run, key=dict(match=play["match"], team=team, frames=idxs), title=f"{name(run.player_id)}: {kind}" + (f" (pulling {name(defender)})" if defender is not None else ""),
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
                 window_end=pos.get(e), start=pos.get(a, 0), runner_path=path, a_pos=pos.get(a, 0), e_pos=pos.get(e, len(idxs) - 1),
                 movement="carry" if run.kind == "carry" else "run", runner=int(run.player_id),
                 summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
                 roles=roles_now(c, idxs[0]),
                 notice=contour_notice(int(run.n_dragged), has_space, umax > 0, lead,
-                                      float(run.runner_detected) if pd.notna(run.runner_detected) else None))
+                                      float(run.runner_detected) if pd.notna(run.runner_detected) else None,
+                                      pass_note=pass_notice(trk, e, cut, idxs[-1])))
 
 
 @lru_cache(maxsize=None)
@@ -740,7 +764,7 @@ def precompute_teamplay(mid, k):
                 f"{sk_n} of {len(abnormal)} movements matched to a SkillCorner run"]
     if HAS_VALIDATION:
         summary.append(f"Next pass reached a mover's predicted runner: {len(hits)} movement{'s' if len(hits) != 1 else ''}")
-    return dict(kind="teamplay", key=dict(match=int(mid), team=team, frames=idxs),
+    return dict(kind="teamplay", thr=thresholds(), key=dict(match=int(mid), team=team, frames=idxs),
                 title=f"{core.team_names.get(team, '')}: team play, {len(abnormal)} movement"
                       f"{'s' if len(abnormal) != 1 else ''}",
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
@@ -770,7 +794,7 @@ def precompute_free(mid, i0):
                            ball=r2(st["ball"]), pc=enc(pc), live=False,
                            exp=[[int(trk.player_ids[j]), round(float(x), 2), round(float(y), 2)]
                                 for j, (x, y) in zip(st["dfn"], exp) if not np.isnan(x)]))
-    return dict(kind="free", key=dict(match=int(mid), team=team, frames=idxs),
+    return dict(kind="free", thr=thresholds(), key=dict(match=int(mid), team=team, frames=idxs),
                 title=f"{core.team_names.get(team, '')} in possession, attacking left to right",
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames,
                 marks={idxs.index(i0): core.match_clock(trk, i0)} if i0 in idxs else {},
@@ -954,14 +978,17 @@ passer, for example); when the broadcast camera cuts to a close-up, off-screen p
 team's movers in the same moment."""),
     ("Pass-success model", """How likely a pass played into the spot is to reach the receiver: fitted to SkillCorner's
 own completion estimates for every passing option in the data, from what the tracking shows (pass length, how close
-defenders are to the pass's path and to the spot, the passer's and receiver's turns), then calibrated to whether real
-passes reached their man. It ranks real passes almost as well as SkillCorner's own estimate (AUC 0.865 against 0.896).
+defenders are to the pass's path and to the spot, the passer's and receiver's turns, the receiver's distance, time and
+speed toward the spot, the pressure on the passer, whether the ball or the runner arrives first, width and xThreat
+gain), then calibrated to whether real passes reached their man. It ranks real passes almost as well as SkillCorner's
+own estimate (AUC 0.865 against 0.896).
 Below a 70.0% chance the suggestion is called *contested*; a pass the running passer would have to turn 120° or more
 from his run to play is contested too (*against his run*). The arrow and the contours fade from the team's color toward
 gray as the chance drops (gray at 45.0% or less), and get fainter when the pass is unlikely; contested ones are dotted
 with a hollow star."""),
     ("Played model", """How often players attempt a pass like this: fitted to which of SkillCorner's passing options
-was the one actually played (AUC 0.629). The pass-success model answers "if he plays it, does it arrive?"; this one
+was the one actually played, from the same features plus how this option compares with the best of the passer's other
+options at that moment (its chance of arriving and its xThreat gain) (AUC 0.634). The pass-success model answers "if he plays it, does it arrive?"; this one
 answers "would he play it?". A suggestion attempted less than 20.0% of the time (about half as often as a typical
 option) is called *rarely tried*, counts as contested and is drawn like a space with no room to receive: a pass nobody
 tries is no more use than one nobody can receive."""),
@@ -980,9 +1007,10 @@ again to go back). The table gives each runner's numbers: share of the usable sp
 pass reaches (pass-success model), pass attempted (played model), free room, possession held and the pass verdict.
 Selecting is for a paused play: pressing Play goes back to the best runner at every frame."""),
     ("Room to receive", """A suggestion is also contested when there is no free room next to the spot to receive the
-ball: no part of the opened space beside it that the attack controls with no defender within 3 m (*little free room*).
-Fitted from real passes into opened space: with no free room they kept the ball 37.0% of the time, with any room about
-70.0%. When the space around the spot is free of defenders now but they would get there before the runner, it says
+ball (*little free room*). The room is the runner's own: the part of the opened space beside the spot that the attack
+controls with no defender within 3 m, each square meter counted by his chance of getting there before any defender, so
+a runner who is farther away has less of it. Fitted from 300 real passes into opened space: with under 10 m² of room
+the team kept the ball 38.0% of the time, with more about 74.1%; under 4 m² counts as little free room. When the space around the spot is free of defenders now but they would get there before the runner, it says
 *long run onto it* instead. Either way the space is drawn with very thin dashed lines."""),
     ("Set pieces", """Corners, free kicks and goal kicks (not throw-ins) are left out from the moment the ball goes dead
 until three real touches after the kick; players the ball only flies over don't count as touches. Long keeper kicks
@@ -1383,7 +1411,8 @@ def review_sets(mode, new, n, current, uncredited):
     msg = ""
     if dash_ctx.triggered_id == "review-new":
         try:
-            current = review.new_set(core, int(n or 30), team_plays=team_plays_for_match,
+            # one runner and one pulled defender per case: no team plays (review set 10)
+            current = review.new_set(core, int(n or 30), team_plays=None,
                                      include_uncredited="uncredited" in (uncredited or []))
             msg = f"New set {current} drawn from {core.RUNS.match_id.nunique()} matches."
         except Exception as exc:
@@ -1437,7 +1466,9 @@ def review_open(cell, _prev, _next, _prev2, _next2, view, rows, cur, name):
         idx = review.run_index(core, case)
         if idx is None:
             return no_update, no_update, no_update, no_update, f"{cid}: this movement isn't in the current results"
-        play = precompute_play(idx)
+        did = case.get("defender_id") if "defender_id" in case else None
+        did = int(did) if did is not None and pd.notna(did) and int(did) > 0 else None
+        play = precompute_play(idx, did)              # one runner and one pulled defender (review sets from set 11)
     revealed = str(review.answers(core, name).at[cid, "revealed"]).lower() == "true"
     return (fresh(play), dict(set=name, case_id=cid, n=len(ids), k=ids.index(cid) + 1), not revealed, None, "")
 

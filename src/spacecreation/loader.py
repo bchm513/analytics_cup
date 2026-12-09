@@ -318,6 +318,8 @@ def load_pass_model(root: Path, out: Path):
                 core.CHOICE_MODEL = (CalibratedChoiceModel(m["choice_model"], m.get("choice_calibrator"))
                                      if m.get("choice_model") is not None else None)
                 core.CHOICE_AUC = float(m.get("choice_auc", float("nan")))
+                core.PASS_MODEL_FEATURES = list(m.get("features") or core.PASS_FEATURES)   # what each was fitted on
+                core.CHOICE_FEATURES = list(m.get("choice_features") or core.PASS_MODEL_FEATURES)
                 return CalibratedPassModel(m["model"], m.get("calibrator"))
             except Exception as e:                          # an unreadable file: say so and carry on without it
                 print(f"Couldn't load {f} ({e}); using the stand-in pass model.")

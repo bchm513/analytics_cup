@@ -4,7 +4,8 @@ SkillCorner's Dynamic Events list every passing option a player on the ball had,
 xpass_completion (their estimate that a pass to that teammate would work). That covers the passes NOT played as well
 as the ones that were, which is what a suggestion needs. This script measures the same tracking features the
 dashboard computes for any spot (core.pass_risk: pass length, how close defenders get to its path and to the spot,
-the passer's and receiver's turns, ...) at every listed option, and fits a model from those features to SkillCorner's
+the passer's and receiver's turns, the receiver's distance, time and speed toward the spot, pressure on the passer,
+the ball-versus-runner timing, width and xThreat gain, ...) at every listed option, and fits a model from those features to SkillCorner's
 xpass. Because it only needs the features, it can then score any spot on the pitch, not just the options SkillCorner
 listed.
 
@@ -46,7 +47,14 @@ from spacecreation import loader  # noqa: E402
 # monotone where football says so: longer passes, defenders nearer the path or the spot, more turning -> harder
 MONO = {"pass_m": -1, "lane_margin": 1, "spot_margin": 1, "lane_defenders": -1, "passer_turn_deg": -1,
         "turn_deg": -1, "near_def_spot": 1, "near_def_ball": 0, "forward": 0, "lateral": 0, "spot_x": 0,
-        "line_dist": 1, "def_near_spot": -1, "def_near_line": -1, "recv_speed": 0}
+        "line_dist": 1, "def_near_spot": -1, "def_near_line": -1, "recv_speed": 0,
+        # 2026-12-09: farther and later is harder, running toward it is easier, a pressed passer is worse off
+        "recv_dist": -1, "t_run": -1, "recv_closing": 1, "timing": 0, "def_closing_ball": -1, "spot_wide": 0,
+        "xt_gain": 0, "reach": 1, "reach_gap": 1, "xt_gap": 0}
+# the features before 2026-12-09, refitted alongside for the report's before/after comparison
+OLD_FEATURES = ["pass_m", "lane_margin", "spot_margin", "lane_defenders", "passer_turn_deg", "turn_deg",
+                "near_def_spot", "near_def_ball", "forward", "lateral", "spot_x", "line_dist", "def_near_spot",
+                "def_near_line", "recv_speed"]
 
 
 def col_of(trk, pid):
@@ -54,15 +62,16 @@ def col_of(trk, pid):
     return int(k[0]) if len(k) else None
 
 
-def features_at(core, trk, i, team_id, receiver, passer):
+def features_at(core, ctx, i, team_id, receiver, passer):
     """core.pass_risk's features for a pass from `passer` to where `receiver` is at frame index i (None if missing)."""
+    trk = ctx.trk
     st = core.frame_state(trk, i, int(team_id))
     P, V, ball = st["pos"], st["vel"], st["ball"]
     r, p = col_of(trk, receiver), col_of(trk, passer)
     if r is None or np.isnan(P[r]).any() or np.isnan(ball).any():
         return None
     p = p if p is not None and not np.isnan(P[p]).any() else None
-    return core.pass_risk(P, V, st["dfn"], ball, r, P[r], p)
+    return core.pass_risk(P, V, st["dfn"], ball, r, P[r], p, value_fn=core.value_at(ctx))
 
 
 def collect(core, per_match, seed=0):
@@ -75,13 +84,21 @@ def collect(core, per_match, seed=0):
         trk = ctx.trk
         ev = core.load_events(int(m))
         po = ev[(ev.event_type == "passing_option") & ev.xpass_completion.notna() & ev.player_in_possession_id.notna()]
-        if per_match and len(po) > per_match:
-            po = po.loc[rng.choice(po.index, per_match, replace=False)]
+        if per_match and len(po) > per_match:     # whole moments, so each option keeps the others it's compared with
+            ids = po.associated_player_possession_event_id.astype(str).unique()
+            rng.shuffle(ids)
+            take, n_ = set(), 0
+            for g in ids:
+                if n_ >= per_match:
+                    break
+                take.add(g)
+                n_ += int((po.associated_player_possession_event_id.astype(str) == g).sum())
+            po = po[po.associated_player_possession_event_id.astype(str).isin(take)]
         for r in po.itertuples():
             i = trk.idx(int(r.frame_start))
             if i < 0:
                 continue
-            rk = features_at(core, trk, i, r.team_id, int(r.player_id), int(r.player_in_possession_id))
+            rk = features_at(core, ctx, i, r.team_id, int(r.player_id), int(r.player_in_possession_id))
             if rk is None:
                 continue
             opts.append(dict(rk["features"], match_id=int(m), y=float(r.xpass_completion), stand_in=rk["p_success"],
@@ -94,7 +111,7 @@ def collect(core, per_match, seed=0):
             i = trk.idx(int(r.frame_pass))
             if i < 0:
                 continue
-            rk = features_at(core, trk, i, r.team_id, int(r.target_id), int(r.player_id))
+            rk = features_at(core, ctx, i, r.team_id, int(r.target_id), int(r.player_id))
             if rk is None:
                 continue
             passes.append(dict(rk["features"], match_id=int(m), completed=bool(r.completed), stand_in=rk["p_success"],
@@ -167,15 +184,37 @@ def main():
     k = min(5, len(np.unique(groups)))
     O["pred"] = np.nan
     PS["pred"] = np.nan
+    PS["pred_old"] = np.nan
+    O["pred_old"] = np.nan
     for tr, te in GroupKFold(n_splits=k).split(O, groups=groups):
         mdl = make_model(F).fit(O.iloc[tr][F], O.iloc[tr].y.clip(0, 1))
+        old = make_model(OLD_FEATURES).fit(O.iloc[tr][OLD_FEATURES], O.iloc[tr].y.clip(0, 1))
         O.loc[O.index[te], "pred"] = mdl.predict(O.iloc[te][F])
+        O.loc[O.index[te], "pred_old"] = old.predict(O.iloc[te][OLD_FEATURES])
         test_matches = set(O.iloc[te].match_id)
         sel = PS.match_id.isin(test_matches)
         if sel.any():
             PS.loc[sel, "pred"] = mdl.predict(PS.loc[sel, F])
+            PS.loc[sel, "pred_old"] = old.predict(PS.loc[sel, OLD_FEATURES])
     O["pred"] = O.pred.clip(0.01, 0.99)
     PS["pred"] = PS.pred.clip(0.01, 0.99)
+    PS["pred_old"] = PS.pred_old.clip(0.01, 0.99)
+
+    # ---- each option against the passer's other options at that moment (the played model's comparison): its
+    # held-out reach (the trees' raw output, as core.pass_reach_raw gives the dashboard) and xThreat gain, minus the
+    # best of the others listed for the same possession
+    def minus_best_other(v, g):
+        v = pd.Series(np.asarray(v, float), index=O.index)
+        top = v.groupby(g).transform("max")
+        n_top = v.eq(top).groupby(g).transform("sum")
+        second = v.where(~v.eq(top)).groupby(g).transform("max")
+        best_other = np.where(v.eq(top) & (n_top == 1), second, top)
+        size = v.groupby(g).transform("size")
+        return np.where(size > 1, v - best_other, np.nan)
+    O["reach"] = O.pred
+    O["reach_gap"] = minus_best_other(O.pred, O.poss)
+    O["xt_gap"] = minus_best_other(O.xt_gain, O.poss)
+    CF = F + list(core.CHOICE_EXTRA)
 
     # SkillCorner's own xpass for each real pass (the targeted option for that receiver in that possession)
     sk = O[O.targeted].drop_duplicates(["poss", "receiver"]).set_index(["poss", "receiver"]).y
@@ -210,6 +249,8 @@ def main():
              float(((PS.pred_iso - PS.completed) ** 2).mean())),
             ("This model before calibration", auc(PS.completed, PS.pred_raw),
              float(((PS.pred_raw - PS.completed) ** 2).mean())),
+            ("  (before calibration, the features before 2026-12-09)", auc(PS.completed, PS.pred_old),
+             float(((PS.pred_old - PS.completed) ** 2).mean())),
             ("SkillCorner xpass (same passes)", auc(PS.completed, PS.skillcorner),
              float(((PS.skillcorner - PS.completed) ** 2).mean())),
             ("Earlier stand-in (lane x spot)", auc(PS.completed, PS.stand_in),
@@ -224,17 +265,30 @@ def main():
 
     # ---- the "played" model: how often a pass like this is the one a player chooses (review set 9)
     print("Fitting the played model...", flush=True)
-    choice, choice_cal, CH = fit_choice(O, F, k)
+    choice, choice_cal, CH = fit_choice(O, CF, k)
+    _, _, CH_old = fit_choice(O, OLD_FEATURES, k)          # the same model on the old features, for comparison
     # the completion of options played, by how rarely a pass like that is played (are rare ones harder?)
     O["played_p"] = CH["p"]
 
     # ---- the model to keep: all matches
     model = make_model(F).fit(O[F], O.y.clip(0, 1))
     final_cal = calibrator().fit(PS.pred_raw, PS.completed.astype(int))
+    old_cal = calibrator().fit(PS.pred_old, PS.completed.astype(int))
+
+    # ---- do the numbers tell runners apart? Pairs of options at the same moment whose shown percentage (one decimal)
+    # is the same, with the old features and the new
+    def same_shown(v):
+        d = pd.DataFrame({"g": O.poss.to_numpy(), "v": np.round(np.asarray(v, float) * 1000)})
+        pairs = d.groupby("g").size().map(lambda n: n * (n - 1) / 2).sum()
+        same = d.groupby(["g", "v"]).size().map(lambda n: n * (n - 1) / 2).sum()
+        return float(same / pairs) if pairs else float("nan"), int(pairs)
+    ties = [("Similar passes reach him", same_shown(old_cal.predict(O.pred_old.clip(0.01, 0.99))),
+             same_shown(final_cal.predict(O.pred))),
+            ("Similar passes are attempted", same_shown(CH_old["p"]), same_shown(CH["p"]))]
     out = core.OUT_DIR
     out.mkdir(parents=True, exist_ok=True)
     meta = dict(model=model, calibrator=final_cal, choice_model=choice, choice_calibrator=choice_cal,
-                choice_auc=CH["auc"], features=F, matches=len(core.match_ids), options=len(O), passes=len(PS),
+                choice_auc=CH["auc"], features=F, choice_features=CF, matches=len(core.match_ids), options=len(O), passes=len(PS),
                 quick=a.quick, auc=rows[0][1], mae_vs_skillcorner=mae, fitted=time.strftime("%Y-%m-%d %H:%M"))
     with open(out / "pass_model.pkl", "wb") as fh:
         pickle.dump(meta, fh)
@@ -247,6 +301,10 @@ def main():
           f"Agreement with SkillCorner's xpass on held-out matches: mean absolute difference {mae:.3f}, R² {r2:.2f}.", "",
           "| On real passes | AUC (completed or not) | Brier score (lower is better) |", "|---|---|---|"]
     md += [f"| {n} | {v:.3f} | {b:.3f} |" for n, v, b in rows]
+    md += ["", "Telling runners apart: pairs of options at the same moment whose shown percentage (one decimal) is "
+           f"identical, out of {ties[0][1][1]:,} pairs (held-out matches):", "",
+           "| number | features before 2026-12-09 | now |", "|---|---|---|"]
+    md += [f"| {n} | {o[0]:.1%} | {w[0]:.1%} |" for n, o, w in ties]
     md += ["", "Calibration on real passes (held-out):", "", "| predicted | passes | mean predicted | completed |",
            "|---|---|---|---|"]
     md += [f"| {i} | {int(r.passes)} | {r.predicted:.2f} | {r.completed:.2f} |" for i, r in cal.iterrows()]
@@ -257,7 +315,9 @@ def main():
     md += ["", "## Played model", "",
            f"How often a player picks an option like this: fitted to which of SkillCorner's {len(O):,} passing options "
            f"was the one played ({CH['base']:.1%} of options were), with the same features, cross-fitted by match "
-           f"and calibrated. AUC {CH['auc']:.3f} (held-out matches) at telling the played option from the others"
+           f"and calibrated, with this option's reach and xThreat gain against the best of the passer's other options. "
+           f"AUC {CH['auc']:.3f} (held-out matches; {CH_old['auc']:.3f} with the features before 2026-12-09) at "
+           f"telling the played option from the others"
            f"{'' if CH['auc'] >= core.CHOICE_MIN_AUC else f' (below {core.CHOICE_MIN_AUC}: shown in the dashboard, but it marks nothing as rarely tried)'}.", "",
            "| predicted played | options | mean predicted | played | SkillCorner xpass |", "|---|---|---|---|---|"]
     for iv, r in CH["table"].iterrows():
