@@ -50,9 +50,11 @@ def main():
     set_piece = moves["set_piece"].fillna(False).astype(bool) if "set_piece" in moves else pd.Series(False, moves.index)
     unsettled = (moves.poss_spell_s < a.settled) if "poss_spell_s" in moves else pd.Series(False, moves.index)
     on_camera = moves.runner_detected.fillna(1) >= 0.5 if "runner_detected" in moves else pd.Series(True, moves.index)
+    stands_out = (moves.abnormal.fillna(True).astype(bool) if "abnormal" in moves
+                  else pd.Series(True, moves.index))
     pulled = moves.n_dragged.fillna(0) > 0
     space = moves.created_opp_half.fillna(0) > review.MIN_SPACE
-    pool = moves[~set_piece & ~unsettled & on_camera & pulled & space]
+    pool = moves[~set_piece & ~unsettled & on_camera & pulled & space & loader.long_enough(moves)]
 
     # ---- team plays (built from the saved movements and passes, the same way the dashboard does)
     parts = []
@@ -78,6 +80,10 @@ def main():
         ("  carries", int((moves.kind == "carry").sum())),
         ("  during a set piece or long keeper kick (left out)", int(set_piece.sum())),
         ("  in unsettled possession (left out)", int((unsettled & ~set_piece).sum())),
+        ("  not standing out from the team's shift (not runs: left out of the list and the draws)",
+         int((~stands_out & ~set_piece & ~unsettled).sum())),
+        (f"  pass within {loader.MIN_LIVE_S:.1f} s of the start (too short: left out of the list and the draws)",
+         int((~loader.long_enough(moves) & stands_out & ~set_piece & ~unsettled).sum())),
         ("Pulled a defender", int(pulled.sum())),
         ("Pulled a defender and opened space", int((pulled & space).sum())),
         ("Reviewable movements (the review pool)", len(pool)),

@@ -442,6 +442,34 @@ def _memo_events():
     core.load_events = load_events
 
 
+MIN_LIVE_S = 0.3   # sets 13 and 16: a movement whose team passes within this long of its start (start, peak and pass on
+                   # the same frame or two) can't be judged; left out of the movement list and the review draws
+
+
+def add_live_window(runs: pd.DataFrame, passes: pd.DataFrame) -> pd.DataFrame:
+    """`live_s` on every movement: seconds from its start to his team's next pass, when the drawing stops (NaN when
+    the data has no later pass)."""
+    runs["live_s"] = np.nan
+    if not len(passes):
+        return runs
+    P = passes[["match_id", "team_id", "frame_pass"]].sort_values("frame_pass")
+    for (m, t), g in runs.groupby(["match_id", "team_id"]):
+        f = P[(P.match_id == m) & (P.team_id == t)].frame_pass.to_numpy()
+        if not len(f):
+            continue
+        k = np.searchsorted(f, g.frame_start.to_numpy())
+        ok = k < len(f)
+        runs.loc[g.index[ok], "live_s"] = (f[k[ok]] - g.frame_start.to_numpy()[ok]) / 10
+    return runs
+
+
+def long_enough(runs: pd.DataFrame) -> pd.Series:
+    """Movements with at least MIN_LIVE_S between their start and the next pass (unknown counts as long enough)."""
+    if "live_s" not in runs:
+        return pd.Series(True, index=runs.index)
+    return runs.live_s.isna() | (runs.live_s >= MIN_LIVE_S)
+
+
 def init(root, match_ids=None, verbose=True):
     root = Path(root).resolve()
     quick = os.environ.get("SPACECREATION_QUICK", "") == "1"   # quick mode: pose matches, separate folders
@@ -465,6 +493,8 @@ def init(root, match_ids=None, verbose=True):
     cache_file = core.CACHE_DIR / f"startup_{_startup_key(mids, out)}.pkl" if STARTUP_CACHE else None
     if cache_file is not None and cache_file.exists() and _startup_load(cache_file):
         check_version(out)
+        if "live_s" not in core.RUNS:              # a cache saved before live_s existed
+            core.RUNS = add_live_window(core.RUNS, core.PASSES)
         if verbose:
             print(f"Loaded {len(mids)} matches, {len(core.RUNS):,} movements, {len(core.PASSES):,} passes "
                   f"(start-up cache)")
@@ -496,6 +526,7 @@ def init(root, match_ids=None, verbose=True):
         core.RUNS = play_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
     core.RUNS = merge_usable(core.RUNS, out)
+    core.RUNS = add_live_window(core.RUNS, core.PASSES)
     if cache_file is not None:
         _startup_save(cache_file)
     if verbose:

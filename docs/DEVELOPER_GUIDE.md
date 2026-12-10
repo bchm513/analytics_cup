@@ -39,6 +39,7 @@ analytics-cup-football/
 │   ├── count_keeper_kicks.py  how many movements long keeper kicks from open play would leave out
 │   ├── check_other_pulls.py   would the pulled-by-another-teammate rule take the right credits away?
 │   ├── check_short_small.py   how much of the review pool is too short to judge or opens too little space?
+│   ├── check_pull_and_run.py  where would a minimum pull, or a stricter run test, separate review answers?
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -762,6 +763,92 @@ the suggestion is the best runner into that space, and several runners can still
 and says how many others the movement pulled. Two after-reveal questions are reworded (same ids, so earlier answers
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
+
+**Every credited defender shown again; no questions before the reveal (2026-12-10).** Ben: show every defender the
+movement is credited with, which makes "missed defender" useful on credited cases again; and don't show the grayed-out
+questions before the reveal, since which questions a case gets gives away whether the model credits it.
+`review.PER_DEFENDER = False`: new sets have no `defender_id` and list the credited defenders in a `defenders` column,
+named in the reveal text; the dashboard draws all of them (as for set 10 and earlier). The pull questions are worded
+for several ("every marked defender", "each of them", "their pulls"); old wording in `questions.json` is replaced on
+load, answers kept, and `missed_defender` is asked on every case. Before the reveal the panel shows only "Reveal the
+model to answer." (`review_panel`). Pull-level checks (`check_pull_and_run.py`) only use sets that mark one defender.
+
+Set 17 (checklist 2, one defender per case): credited 17 — really pulled 15 of 15 (2 unsure), pulled by this
+movement 16 of 17 (R26), contours, suggestion and contested call 17 of 17; not credited 13 — real runs 12 of 12, one
+missed pull (R25). Data issues 4 (R01 ball out before the window ends; R04, R08 clearances taken as possession; R26).
+R26: the movement's credit is decided once, at its end, over the whole movement; the line is redrawn every frame
+between the runner and whoever has the ball, so once blue 23 had the ball and red 19 closed on him the line went to
+blue 23. R29 noted as a great example.
+
+**"Missed defender" stays on every case (2026-12-10).** Ben noted that with one pulled defender per case the question
+matters little on credited cases, and decided to leave the checklist as it is (a change limiting it to uncredited
+cases was made and withdrawn the same day; update-missed-q.zip should not be used).
+
+**No single-frame windows (2026-12-10).** Ben, after sets 13 and 16 (start, peak, pass and prime on the same frame):
+`loader.add_live_window` puts `live_s` on every movement at load (seconds from its start to his team's next pass;
+also added to an older start-up cache), and `loader.long_enough` drops those under `MIN_LIVE_S` (0.3 s) from the
+dashboard's movement list (`plays_for`, not the verify filters) and the review draws (`review.new_set`);
+`count_examples.py` reports how many and sizes the review pool without them. Scoring and totals are unchanged.
+Pool before (v11): 4.4% of reviewable movements under 0.3 s; every case Ben called "single frame" or "really short"
+was at 0.1 s or less. Earlier he had kept them (a 0.5 s floor, 2026-12-09); this is the narrower version.
+
+Check results (v11, 180 reviewed cases, 2026-12-10): no pull measure separates the answers. Against "was it this
+movement that pulled him?" (91 yes, 11 no) the wrong-attacker cases moved *more* (absolute 17.5 m against 12.8 m;
+beyond the team's shift 7.2 m against 5.7 m) and the line points to the runner just as often (median 0.9 both).
+Against "really pulled out of position" (19 yes, 3 no) every floor removes yes answers first. So: no minimum pull,
+no attribution rule; pulls credited to the wrong attacker (11 of 102 decided per-defender answers, 10.8%) stay a
+known limitation. Runs: 0 of 29 credited movements answered "not a real run".
+
+**Set 16 and two more pull measures (2026-12-09).** Set 16 (checklist 2, after the stand-out rule): credited 17 —
+real run 16 of 16, really pulled 13 of 13 (4 unsure), pulled by this movement 9 of 13 (R04, R13, R16, R28 by another
+attacker), contours 16 of 16, suggestion 17 of 17, contested call 16 of 16; not credited 13 — no missed pulls, and
+only 1 of 10 decided not a real run (set 15: 7 of 13), so the stand-out rule did its job. R04 (blue 2 credited
+though he hardly moved): the pull test measures his movement *relative to his team's shift*, so a defender who stands
+still while his team moves looks "moved". `check_pull_and_run.py` now also measures `abs_move_m` (how far he
+actually moved) and `runner_share` (of the frames from start to end, the share where `attribute_pull` puts the pull
+on this runner rather than the ball, "didn't track back" or nobody), and checks every pull measure against
+`dragged_correct` from all per-defender sets as well as `pull_real`. R09: drawings stop at the team's next pass by
+design (the space is measured up to the pass); a pass early in a movement leaves a short window.
+
+**Load time in the log (2026-12-09).** `app/dashboard.py` notes the time it starts (`T_START`) and prints two lines:
+"Server ready after X s; waiting for the browser" just before the server starts, and, once, "Dashboard loaded in X s
+(m min s s) from start to the first page request" just before the first `GET /_dash-layout` line (a Flask
+`before_request` hook).
+
+**Only movements that stand out are runs (2026-12-09).** `core.STAND_OUT_ONLY` (on): a movement that fails the
+`abnormal` test (3 m beyond his team's shift and 2 m ahead of it) isn't a run. It is left out of the dashboard's
+movement list (`plays_for`; the SkillCorner verify filters still show everything) and of the review draws
+(`review.new_set`), and `count_examples.py` reports how many. Scoring is unchanged: the test already kept these from
+earning credit, and `abnormal` is saved for every movement, so no rescore. Test matches: 11% of movements (216 of
+2,544, before the set-piece and unsettled filters).
+
+**Minimum pull and run test: the check (2026-12-09).** Ben wants a minimum distance pulled, and sees false-positive
+runs that only follow the play. `check_pull_and_run.py` (nothing changes) measures, at the end of each movement as
+score_run does: for every credited pull, `off_spot_m` (distance from his expected spot, start offset carried; scoring
+needs `DRAG_MIN_DEV` 1.5 m), `growth_m` (further from his spot than at the start; `DEV_GROWTH_MIN` 1 m) and
+`own_move_m` (beyond his team's shift; `DRAG_MIN_DISP` 1.5 m); for every reviewed movement, `rel_move_m` and `ahead_m`
+(the `ABNORMAL_*` test, 3 m and 2 m), distance, speed and SkillCorner's run tag. Against the checklist-2 answers
+(`pull_real`, `run_real`) it prints each measure's median for yes and no, and for a range of floors how many yes and
+no answers each removes and what share of credited pulls / movements. Set 15 so far: none of the 13 credited
+movements was answered "not a real run"; all 7 non-runs were uncredited, so the abnormal test already keeps
+following-the-play movements from being credited.
+
+Ben's run (v11, 30 checklist-2 cases). Pull size: the "not really pulled" answers sit *further* from their expected
+spot (median 10.9 m against 4.1 m for yes) and grew more (3.6 m against 1.4 m); any floor removes more yes than no
+(off-spot under 3 m: 3 of 6 yes, 0 of 3 no). So the false positives aren't small pulls: the defender is far from the
+spot the model expects yet, as Ben judges it, in a sensible position, which points at the expected spot (or at what
+"out of position" means), not at a minimum distance. Only 9 decided answers: no floor set. Run test: the non-runs are
+the movements that don't stand out from the team's shift (rel_move_m median 2.5 m against 7.3 m; under 3 m removes 5
+of 7 no and 2 of 19 yes; ahead_m under 3 m the same), which is the existing `abnormal` test; none of the 10,614
+credited movements falls under it, so it only decides which movements are listed and drawn as uncredited.
+
+**Set 15, the first on checklist 2 (2026-12-09).** 17 credited, 13 not. Credited: real run 13 of 13 decided, marked
+defender really pulled out of position 6 of 9 (R07, R21, R27 no; 8 unsure), pulled by this movement 10 of 10,
+contours 12 of 12, suggestion and contested call 16 of 16, no missed defenders. Not credited: no false negatives
+(0 of 13), but 7 of 13 aren't real runs (tracking back, following the play), so the run detector lets in many
+movements the model then rightly credits nothing for. The theme in the notes: "minimal pull out of position, minimal
+space" (R07, R12, R22, R27) and "in the spot he should be" (R19, R21): credited pulls that leave the defender in a
+reasonable position. Wording: the no-contours notice and the reveal now say "pulling a defender out of position".
 
 **Review checklist 2: false positives and false negatives (2026-12-09).** Ben: drop the questions answered before
 the reveal (not useful for validation), ask about false positives and false negatives, draw movements the model

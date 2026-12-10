@@ -26,14 +26,14 @@ DEFAULT_QUESTIONS = [
          text="Is this a real run or carry: does it stand out from his team's movement (not tracking back, not just "
               "moving with the play)?"),
     dict(id="pull_real", stage="revealed", applies="credited", compare=None,
-         text="Was the marked defender really pulled out of position (not just holding his place or following his "
-              "man as usual)?"),
+         text="Was every marked defender really pulled out of position (not just holding his place or following "
+              "his man as usual)?"),
     dict(id="dragged_correct", stage="revealed", applies="credited", compare=None,
-         text="Was it this movement that pulled him (not another attacker or the player on the ball)?"),
+         text="Was it this movement that pulled each of them (not another attacker or the player on the ball)?"),
     dict(id="missed_defender", stage="revealed", applies="all", compare=None,
          text="Did this movement pull a defender the model doesn't count?"),
     dict(id="space_correct", stage="revealed", applies="credited", compare=None,
-         text="Is the marked space (the contours) where his pull actually opened space?"),
+         text="Is the marked space (the contours) where their pulls actually opened space?"),
     dict(id="suggestion_sensible", stage="revealed", applies="credited", compare=None,
          text="Is the suggested teammate (the star) a sensible runner into that space?"),
     dict(id="contested_correct", stage="revealed", applies="credited", compare=None,
@@ -41,7 +41,16 @@ DEFAULT_QUESTIONS = [
     dict(id="data_issue", stage="revealed", applies="all", compare=None,
          text="Does the tracking or tagging look wrong (a missing, frozen or ghost player, a wrong possession)?"),
 ]
-CHECKLIST_VERSION = 2   # checklist 1 had blind questions answered before the reveal; sets drawn before the switch
+CHECKLIST_VERSION = 2
+# 2026-12-10 (Ben): cases show every defender the movement is credited with again, so "missed defender" means something
+# on credited cases; the pull questions are worded for several. Old wording is replaced on load (answers kept).
+PER_DEFENDER = False
+_REWORDED = {
+    "Was the marked defender really pulled out of position (not just holding his place or following his man as usual)?":
+        "pull_real",
+    "Was it this movement that pulled him (not another attacker or the player on the ball)?": "dragged_correct",
+    "Is the marked space (the contours) where his pull actually opened space?": "space_correct",
+}   # checklist 1 had blind questions answered before the reveal; sets drawn before the switch
                         # keep their answers, and the list of plays already reviewed starts over (see fresh_since)
 COMPARE = {  # the model's answer for blind questions that can be checked against it
     "pulled": ("Model credits a pulled defender", lambda c: c.n_dragged > 0),
@@ -114,6 +123,16 @@ def questions(core) -> list[dict]:
         qs = DEFAULT_QUESTIONS + custom
         save_questions(core, qs)
         reset_history(core)
+    changed = False
+    for q in qs:                                    # the plural wording (every credited defender shown)
+        if _REWORDED.get(q.get("text")) == q["id"]:
+            q["text"] = next(d["text"] for d in DEFAULT_QUESTIONS if d["id"] == q["id"])
+            changed = True
+        if q["id"] == "missed_defender" and q.get("applies") != "all":   # asked on every case again
+            q.update(next(d for d in DEFAULT_QUESTIONS if d["id"] == "missed_defender"))
+            changed = True
+    if changed:
+        save_questions(core, qs)
     if any(q["text"] in RENAMED for q in qs):
         for q in qs:
             q["text"] = RENAMED.get(q["text"], q["text"])
@@ -174,7 +193,7 @@ def list_sets(core) -> list[str]:
 
 def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None, clock=None,
             settled: float | None = 3.0, fresh_only: bool = True, team_plays=None, team_share: float = 0.2,
-            include_uncredited: bool = False, per_defender: bool = True) -> str:
+            include_uncredited: bool = False, per_defender: bool | None = None) -> str:
     """Draw a fresh sample across every loaded match. By default every case is something the model credits with
     space, so it has contours to judge: individual movements (the most space, then random ones) and, if
     `team_plays(match_id)` is given, about `team_share` team plays. With `include_uncredited`, it also draws movements
@@ -184,6 +203,10 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
     When a group runs short, the others fill the gap. `clock(match_id, frame)` labels each case."""
     R = core.RUNS
     R = R[R.kind.isin(["off_ball", "carry"])]
+    if getattr(core, "STAND_OUT_ONLY", False) and "abnormal" in R:   # not a run: moves with his team (set 15)
+        R = R[R.abnormal.fillna(True).astype(bool)]
+    from . import loader
+    R = R[loader.long_enough(R)]                   # too short to judge: start, peak and pass together (sets 13, 16)
     for col in ("set_piece", "corner"):            # no set-piece restarts
         if col in R:
             R = R[~R[col].fillna(False).astype(bool)]
@@ -255,6 +278,12 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
         "stratum": S.stratum.values, "n_dragged": S.n_dragged.values,
         "created_opp_half": S.created_opp_half.fillna(0).values,
         "runner_detected": (S.runner_detected.values if "runner_detected" in S else np.nan)})
+    if per_defender is None:
+        per_defender = PER_DEFENDER
+    if not per_defender and "dragged_ids" in S:      # every credited defender, named in the reveal text
+        rows["defenders"] = [", ".join(names.get(int(d), str(d)) for d in
+                                       (dr if isinstance(dr, (list, tuple, np.ndarray)) else []))
+                             for dr in S.dragged_ids]
     if per_defender:
         # One runner and one pulled defender per case (review set 10, Ben): a movement that pulled several defenders
         # becomes a case about one of them, picked at random; the dashboard shows that pull and the space it opened
@@ -335,12 +364,15 @@ def model_call(case) -> str:
         return (f"The model credits this movement with pulling **{who}**{others}. The circle, the line and the contours "
                 "show his pull alone and the space it opened; the suggestion is the best runner into that space.")
     sp = float(case.created_opp_half) if pd.notna(case.created_opp_half) else 0.0
+    who = case.get("defenders") if hasattr(case, "get") else None
+    named = f" ({who})" if isinstance(who, str) and who else ""
     if n == 0:
-        return "The model credits **no pulled defender** for this movement, so there is no space or suggestion to show."
+        return ("The model doesn't credit this movement with pulling a defender **out of position**, so there is no "
+                "space or suggestion to show.")
     if sp <= MIN_SPACE:
         return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}**, but **no usable space** in the "
                 "opponent's half, so there are no contours or suggestion.")
-    return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}** and **{sp:.3f} xT·m²** of space in "
+    return (f"The model credits **{n} pulled defender{'s' if n > 1 else ''}**{named} and **{sp:.3f} xT·m²** of space in "
             "the opponent's half (contours, pulled-defender circles and the suggestion are on the pitch). xT·m² = "
             "square meters of space opened, each counted by its xThreat: "
             f"{sp:.3f} is like about {sp / 0.01:,.1f} m² at a midfield value (xT 0.01) or {sp / 0.1:,.2f} m² near the "

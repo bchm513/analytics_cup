@@ -19,6 +19,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+T_START = time.time()            # for the "loaded in" line in the log (first page request)
 APP_DIR = Path(__file__).resolve().parent
 ROOT = APP_DIR.parent
 
@@ -355,7 +356,7 @@ def contour_notice(n_dragged, has_space, has_usable, lead=False, detected=None, 
     what = "team play" if team else "movement"
     notes = []
     if n_dragged <= 0:
-        notes.append(f"**No contours:** the model doesn't credit this {what} with pulling a defender, so there is no "
+        notes.append(f"**No contours:** the model doesn't credit this {what} with pulling a defender out of position, so there is no "
                      "space or suggestion to show.")
     elif not has_space:
         notes.append(f"**No contours:** the model credits {n_dragged} pulled defender{'s' if n_dragged != 1 else ''}, "
@@ -1262,6 +1263,10 @@ app.layout = html.Div(className="shell", children=[
 @lru_cache(maxsize=64)
 def plays_for(mid, kinds, filters, verify=None, zone=None):
     R = core.RUNS[(core.RUNS.match_id == mid) & core.RUNS.kind.isin(kinds) & ~no_corner_mask(core.RUNS)]
+    if getattr(core, "STAND_OUT_ONLY", False) and "abnormal" in R and not verify:
+        R = R[R.abnormal.fillna(True).astype(bool)]   # only movements that stand out from the team's shift are runs
+    if not verify:
+        R = R[loader.long_enough(R)]                  # no single-frame windows (start, peak and pass together)
     if zone and "space_lane" in R:
         R = R[[zone_ok(l, d, zone) for l, d in zip(R.space_lane, R.space_depth)]]
     if verify:                                    # verifying: only the known examples, other filters ignored
@@ -1534,7 +1539,10 @@ def review_panel(cur, blind, _qv):
         if cur["case_id"] in C.index:
             head = [html.Div(head), dcc.Markdown(review.model_call(C.loc[cur["case_id"]]), className="review-call")]
     notes = str(row.get("notes", "")) if len(row) else ""
-    return head, block("blind", not blind), block("revealed", blind), notes, not blind, editor
+    # nothing to answer before the reveal: which questions a case gets would give away whether the model credits it
+    qs_after = ([html.P("Reveal the model to answer.", className="hint")] if blind
+                else block("revealed", False))
+    return head, block("blind", not blind), qs_after, notes, not blind, editor
 
 
 # One click for a case the model got right (checklist 2). Only the questions shown for the case are filled; anything
@@ -1662,7 +1670,21 @@ app.clientside_callback("""function (n, data) {
 }""", Output("selected", "data", allow_duplicate=True), Output("expanded", "data", allow_duplicate=True),
                         Input("play", "n_clicks"), Input("playdata", "data"), prevent_initial_call=True)
 
+_LOADED = []
+
+
+@app.server.before_request
+def _log_load_time():                # once: how long from starting the app to the dashboard's first page request
+    from flask import request
+    if not _LOADED and request.path == "/_dash-layout":
+        _LOADED.append(True)
+        secs = time.time() - T_START
+        print(f"Dashboard loaded in {secs:.1f} s ({int(secs // 60)} min {secs % 60:.0f} s) from start to the first "
+              "page request", flush=True)
+
+
 if __name__ == "__main__":
     if SPLASH is not None:          # hand the port over: the loading page reloads into the dashboard on its own
         SPLASH.stop()
+    print(f"Server ready after {time.time() - T_START:.1f} s; waiting for the browser", flush=True)
     app.run(debug=args.debug, port=args.port)
