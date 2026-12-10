@@ -9,6 +9,7 @@ whether it removes the credits you marked wrong without removing many you marked
 
     python scripts/check_other_pulls.py                     # all matches; a few minutes
     python scripts/check_other_pulls.py --margin 1.5        # try a stricter margin
+    python scripts/check_other_pulls.py --movers-only       # only teammates making their own movement then
     python scripts/check_other_pulls.py --quick
 """
 from __future__ import annotations
@@ -35,10 +36,10 @@ def ids(v):
     return [int(x) for x in (v if v is not None and not (isinstance(v, float) and np.isnan(v)) else [])]
 
 
-def flags(core, loader):
+def flags(core, loader, movers_only=False):
     """One row per credited (movement, defender): who explains his movement best, and the kind of answer."""
-    R = core.RUNS
-    R = R[R.dragged_ids.map(lambda v: len(ids(v)) > 0)]
+    ALL = core.RUNS
+    R = ALL[ALL.dragged_ids.map(lambda v: len(ids(v)) > 0)]
     cache, rows = loader.ContextCache(size=1), []
     for m in sorted(R.match_id.unique()):
         ctx = cache.get(int(m))
@@ -53,6 +54,11 @@ def flags(core, loader):
             car = core.ball_carrier(st, trk)
             car_col = None if car is None or car == int(run.player_id) else int(np.flatnonzero(trk.player_ids == car)[0])
             others = [c for c in st["att"] if c not in (j, car_col) and ctx.role.get(trk.player_ids[c]) != "GK"]
+            if movers_only:                      # only teammates whose own movement overlaps this one in time
+                M = ALL[(ALL.match_id == m) & (ALL.team_id == run.team_id) & (ALL.player_id != run.player_id)
+                        & (ALL.frame_start <= run.frame_end) & (ALL.frame_end >= run.frame_start)]
+                mv = set(M.player_id.astype(int))
+                others = [c for c in others if int(trk.player_ids[c]) in mv]
             for d in ids(run.dragged_ids):
                 dc = np.flatnonzero(trk.player_ids == d)
                 if not len(dc):
@@ -84,6 +90,8 @@ def main():
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--margin", type=float, default=None, help="OTHER_PULL_MARGIN to try (default: core's)")
     ap.add_argument("--min-move", type=float, default=None, help="OTHER_MIN_MOVE_M to try (default: core's)")
+    ap.add_argument("--movers-only", action="store_true",
+                    help="only test teammates who were making their own detected movement at the same time")
     a = ap.parse_args()
     if a.quick:
         os.environ["SPACECREATION_QUICK"] = "1"
@@ -94,8 +102,8 @@ def main():
     if a.min_move is not None:
         core.OTHER_MIN_MOVE_M = a.min_move
     print(f"Pipeline {core.PIPELINE_VERSION} · margin {core.OTHER_PULL_MARGIN} · teammate moved ≥ "
-          f"{core.OTHER_MIN_MOVE_M} m\n")
-    F = flags(core, loader)
+          f"{core.OTHER_MIN_MOVE_M} m{' · movers only' if a.movers_only else ''}\n")
+    F = flags(core, loader, a.movers_only)
     if not len(F):
         sys.exit("No credited movements in the saved results.")
     lost = F.groupby("run_index").other.all()

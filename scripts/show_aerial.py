@@ -85,7 +85,7 @@ def main():
           f"(by {D.longer_s[D.longer_s > 0].median() if (D.longer_s > 0).any() else 0:.1f} s at the median).\n")
     with pd.option_context("display.max_colwidth", 60, "display.width", 200):
         print((D if a.match else D.head(a.top)).to_string(index=False))
-    print("\nTo watch one in the dashboard: pick the match, type its clock (e.g. P1 18:33) in the clock box and press "
+    print("\nTo watch one in the dashboard: pick the match, type its clock (e.g. 18:33) in the clock box and press "
           "Go. Ball height isn't drawn, so watch for the kick and where it comes down.")
 
 

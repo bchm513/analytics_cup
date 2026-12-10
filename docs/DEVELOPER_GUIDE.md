@@ -38,6 +38,7 @@ analytics-cup-football/
 │   ├── check_pass_lane.py     does the pass model see defenders between passer and receiver?
 │   ├── count_keeper_kicks.py  how many movements long keeper kicks from open play would leave out
 │   ├── check_other_pulls.py   would the pulled-by-another-teammate rule take the right credits away?
+│   ├── check_short_small.py   how much of the review pool is too short to judge or opens too little space?
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -352,7 +353,7 @@ pytest
 Picking a play makes the server compute every frame once (usually 1–5 seconds; a spinner shows next to the title) and
 send the whole play to the browser. Playing, pausing, scrubbing, switching layers and following a player then run in
 the browser (`app/assets/space.js`), with no wait per frame. Clicking an attacker fetches his "where can I get to
-first" map for the whole play in one short request. Type a clock like `P1 12:34` and press Go to explore any moment
+first" map for the whole play in one short request. Type a clock like `12:34` and press Go to explore any moment
 without a movement selected.
 
 ---
@@ -761,6 +762,53 @@ the suggestion is the best runner into that space, and several runners can still
 and says how many others the movement pulled. Two after-reveal questions are reworded (same ids, so earlier answers
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
+
+**Review checklist 2: false positives and false negatives (2026-12-09).** Ben: drop the questions answered before
+the reveal (not useful for validation), ask about false positives and false negatives, draw movements the model
+didn't credit, and start the list of reviewed plays over. `review.DEFAULT_QUESTIONS` (all after the reveal; `applies`:
+credited, uncredited or all): `run_real` (all), `pull_real`, `dragged_correct` (now "was it this movement that pulled
+him"), `missed_defender` (all: for an uncredited movement it is the false negative), `space_correct`,
+`suggestion_sensible`, `contested_correct` (credited), `data_issue` (all). An old `questions.json` (no `applies`) is
+replaced once, keeping any custom questions, and `reset_history` writes `reviews/fresh_since.txt`: sets drawn before
+it no longer block repeats (their answers stay). `credited(case)` (a marked defender, or n_dragged > 0 for older
+sets) and `applies(q, case)` decide which questions a case shows; `status` and `tally` count only those. The tally adds
+"False positives and false negatives": marked defender not really pulled, pulled by someone else (of real pulls),
+credited movement not a real run, uncredited movement that did pull a defender, credited movement that pulled another
+defender too; each for all cases and for random draws only. With uncredited movements (now ticked by default),
+`STRATA` = top 10%, random credited 45%, random not credited 40%, low data quality 5%. Dashboard: no blind
+questions or blind button, the play still opens with the model hidden; one *Model right* button; new questions pick
+which cases they apply to.
+
+Set 14 (checklist 1, the last one; after-reveal answers only, as Ben asked): 21 credited, 9 not. Credited: marked
+defender pulled by this movement 16 of 20 decided (R04, R05, R06, R19 by another attacker; all four random draws:
+4 of 12 random credited cases), contours, suggestion and contested call 21 of 21, no missed defender. Not credited:
+1 of 9 pulled a defender the model missed (R02, red 23). R19's line moving to red 28 later: an individual play's line
+(`pull_credit`) only weighs the runner and the player on the ball, so once red 28 has the ball and the defender closes
+on him, the line goes to red 28; the movement's credit was decided at the end of the movement, before that.
+
+**Clock labels without the period (2026-12-09).** Ben: the clock alone tells the half. `core.match_clock`, the
+review's `event_clock`, the dashboard's `clock_of` and `clock_ff` now give "18:04" (and "61:45:07" with frames) instead
+of "P1 18:04". The data never had a "P": it stores `period` as 1 or 2. *Go to a moment* reads a bare clock as the
+first half under 45:00 and the second from 45:00 on; typing the old "P1 47:10" still reaches first-half stoppage time.
+Earlier review sets keep the clocks they were saved with; the README's one "P1 08:07" is Ben's wording to change.
+
+**Set 13 (2026-12-09, after the pass-feature and room refits).** 30 cases: real, pulled and opened 100% of decided
+(9 unsure each), data issue 10.7% (R18, R25, R30 tracking; R29 tagging), marked defender 95.5% (R22 wrong; R10, R11
+unsure: "pulled by someone else"), missed 0%, contours, suggestion and contested call 100%. No identical numbers
+reported. Two themes: windows too short to judge (R09 "really short timeframe", R15 "single frame") and pulls or space
+too small to matter (R21, R23). `check_short_small.py` measures both over the pool (live window = movement start to
+his team's next pass; space = created_opp_half) and lists the review cases whose notes say short or small, to set a
+floor for the pool. Misattributed pulls (sets 11–13: R13, R27; R23; R10, R11, R22) are now the most frequent model
+error; `check_other_pulls.py --movers-only` retests the rejected rule with only teammates making their own detected
+movement at the same time as candidates (test matches: 3.2% of credits flagged, against 6.4% with every teammate).
+
+Ben's results on all 20 matches (2026-12-09). `--movers-only`: flags 17.6% of credited pulls; of 112 decided review
+cases it catches 2 of 3 marked wrong (R27, R22; not R13) but takes 22 of 109 marked right. Rejected like the first
+version: when several attackers move together, direction and closeness can't say which one pulled him. Misattributed
+pulls stay a known limitation (3 wrong of 112 decided, 2.7%, plus some unsure). `check_short_small.py`: pool 3,232;
+live window median 2.7 s, under 0.5 s 6.9% (222), under 1 s 14.1%; space median 0.026, under 0.005 16.8%. Four of
+the six cases Ben called short or small have live windows of 0.1 s or less (R24 set 9, R09, R15, R23); the two tiny
+spaces (R09, R23) are among them, so a live-window floor covers both themes and a space floor isn't needed.
 
 **Pass models that tell runners apart (2026-12-09).** Ben: no two players should show the same number. New
 `PASS_FEATURES` (both models): `recv_dist` (receiver to spot), `t_run` (his time there, turn included),

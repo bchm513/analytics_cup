@@ -2030,7 +2030,7 @@ def match_clock(trk, i):
     p = trk.period[i]
     start = trk.frames[trk.period == p].min()
     secs = (trk.frames[i] - start) / FPS + (45 * 60 if p == 2 else 0)
-    return f"P{p} {int(secs // 60):02d}:{int(secs % 60):02d}"
+    return f"{int(secs // 60):02d}:{int(secs % 60):02d}"
 
 def build_ctx(mid):
     trk, meta = load_match(mid)

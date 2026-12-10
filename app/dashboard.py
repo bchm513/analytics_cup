@@ -521,7 +521,7 @@ def period_starts(mid):
 def clock_of(mid, frame, period):
     """Same match clock as core.match_clock, from a frame number and period."""
     secs = (int(frame) - period_starts(mid)[int(period)]) / core.FPS + (45 * 60 if int(period) == 2 else 0)
-    return f"P{int(period)} {int(secs // 60):02d}:{int(secs % 60):02d}"
+    return f"{int(secs // 60):02d}:{int(secs % 60):02d}"
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -579,11 +579,12 @@ def roles_now(c, i0):
 
 
 def clock_ff(trk, i):
-    """Match clock with frames: "P2 61:45:07" (period, minutes:seconds:frame at 10 frames a second)."""
+    """Match clock with frames: "61:45:07" (minutes:seconds:frame at 10 frames a second; the clock alone tells
+    the half)."""
     p = int(trk.period[i])
     fr = int(trk.frames[i] - trk.frames[trk.period == p].min())
     secs = fr // core.FPS + (45 * 60 if p == 2 else 0)
-    return f"P{p} {secs // 60:02d}:{secs % 60:02d}:{fr % core.FPS:02d}"
+    return f"{secs // 60:02d}:{secs % 60:02d}:{fr % core.FPS:02d}"
 
 
 def pull_credit(c, run, st, pid, i):
@@ -961,8 +962,10 @@ movement pulls a defender away from where he would have been, and what that open
 
 # (title, text): shown in alphabetical order, each with its own anchor (about-<slug>) so links can jump to it
 ABOUT_ITEMS = [
-    ("Blind review", """Watch a play with the model hidden, answer, then reveal it. *Good play* buttons fill a good
-play's answers in one click. A new set never repeats a moment from an earlier one."""),
+    ("Blind review", """Watch a play with the model hidden, then reveal it and answer. Every question checks the model
+for a false positive (it credits a pull, a run or a space that isn't there) or a false negative (it misses a pull);
+movements the model didn't credit are drawn too and get only the questions that apply. *Model right* fills a correct
+case's answers in one click. A new set never repeats a moment already reviewed with this checklist."""),
     ("Comparing the options", """Each separate pocket of opened space is judged by the best pass into it: its
 threat-weighted space x the chance the pass reaches him x the chance the team keeps the ball given the free room there.
 The best pocket gets the main suggestion, and within a teammate's area the spot is chosen the same way, so a roomier
@@ -1024,7 +1027,7 @@ options*); about half of the opened space is usable at the median."""),
     ("Timeline", """Every play is shown for at least 5 seconds; frames outside the movement's own window are context
 only. *Frame 0*, *Start*, *Peak* (most space), *Prime* (where the space the movement designed and the space the defense
 left overlap most) and *Pass* jump to those moments. **Go to a moment**: pick a match (its game id is in the list and
-after the title), type a clock like P1 12:34 and press Go; it opens at that time with 10 s before it on the
+after the title), type a clock like 12:34 and press Go; it opens at that time with 10 s before it on the
 timeline."""),
     ("Usable space and the star", """Opened space a teammate can use: strong lines where a teammate can get there
 first, faint where nobody can. The star is the best spot, inside the opened space, for the teammate who gains most; a
@@ -1131,7 +1134,8 @@ app.layout = html.Div(className="shell", children=[
                     html.Button("Draw a new review set", id="review-new", className="primary"),
                 ]),
                 dcc.Checklist([{"label": "Also draw movements the model didn't credit (no contours; measures misses)",
-                                "value": "uncredited"}], [], id="review-uncredited", className="review-stage"),
+                                "value": "uncredited"}], ["uncredited"], id="review-uncredited",
+                              className="review-stage"),
                 html.Div(id="review-bar", className="review-bar", style={"display": "none"},
                          children=[html.Div(className="review-bar-fill"), html.Span("Drawing a new set…")]),
                 html.Div(id="review-set-status", className="plays-status"),
@@ -1151,7 +1155,7 @@ app.layout = html.Div(className="shell", children=[
             ]),
             html.Div(className="jump", id="jump-wrap", children=[
                 html.Label("Go to a moment", htmlFor="clock"),
-                html.Div(className="jump-row", children=[dcc.Input(id="clock", placeholder="P1 12:34"),
+                html.Div(className="jump-row", children=[dcc.Input(id="clock", placeholder="12:34"),
                                                          html.Button("Go", id="go")]),
             ]),
         ]),
@@ -1180,7 +1184,7 @@ app.layout = html.Div(className="shell", children=[
             html.Div(className="timeline-row", children=[
                 dcc.Slider(id="frame", min=0, max=1, step=1, value=0, marks=None, updatemode="drag",
                            className="timeline"),
-                html.Div(id="clockff", className="clockff", title="Match clock: period, minutes:seconds:frame (10 a second)")]),
+                html.Div(id="clockff", className="clockff", title="Match clock: minutes:seconds:frame (10 a second)")]),
             dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
             html.Div(className="moment-wrap", children=[
                 html.H2("Where teammates should go at this moment"),
@@ -1193,16 +1197,15 @@ app.layout = html.Div(className="shell", children=[
                 html.Div(id="review-head", className="review-head"),
                 html.Div(className="review-nav", children=[html.Button("← Previous", id="review-prev"),
                                                            html.Button("Next →", id="review-next")]),
-                html.P("Watch the play first (the model is hidden). Answer the blind questions, then reveal the "
-                       "model and answer the rest. Blind answers lock once you reveal.", className="hint"),
-                html.Div(id="review-qs-blind", className="review-qs"),
-                html.Button("Good play: fill the blind answers", id="review-good-blind", className="review-good",
-                            title="Yes · Yes · Yes · No (real movement, pulled a defender, opened space, no data issue)"),
+                html.P("Watch the play (the model is hidden at first), then reveal the model and answer. Each "
+                       "question checks the model for a false positive or a false negative; cases the model didn't "
+                       "credit only get the questions that apply.", className="hint"),
+                html.Div(id="review-qs-blind", className="review-qs", style={"display": "none"}),
                 html.Button("Reveal the model", id="review-reveal", className="primary review-reveal"),
                 html.Div(id="review-qs-revealed", className="review-qs"),
-                html.Button("Good play: fill the after-model answers", id="review-good-after", className="review-good",
-                            title="Yes · No · Yes · Yes · Yes (pulls right, none missed, space right, suggestion "
-                                  "sensible, contested call right)"),
+                html.Button("Model right: fill the answers", id="review-good-after", className="review-good",
+                            title="Every answer that says the model got it right (real run, pull real and his, no "
+                                  "defender missed, space right, suggestion sensible, call right, no data issue)"),
                 dcc.Textarea(id="review-notes", placeholder="Notes (good examples for the video, odd cases…)",
                              className="review-notes"),
                 html.Div(className="review-nav", children=[html.Button("← Previous", id="review-prev2"),
@@ -1217,8 +1220,9 @@ app.layout = html.Div(className="shell", children=[
                     html.Div(id="review-editor"),
                     dcc.Input(id="review-newq", placeholder="New question, answered yes / no / unsure",
                               className="review-newq", debounce=False),
-                    dcc.RadioItems([{"label": "Blind (before the reveal)", "value": "blind"},
-                                    {"label": "After the reveal", "value": "revealed"}], "revealed",
+                    dcc.RadioItems([{"label": "Every case", "value": "all"},
+                                    {"label": "Cases the model credits", "value": "credited"},
+                                    {"label": "Cases it doesn't", "value": "uncredited"}], "all",
                                    id="review-newq-stage", className="review-stage"),
                     html.Button("Add question", id="review-addq"),
                     html.P("Deleting a question hides it from the checklist and the results; answers already given "
@@ -1363,12 +1367,15 @@ def load_play(cell, tcell, _go, view, tview, mid, clock):
     if dash_ctx.triggered_id == "go":
         try:
             trk = CTX.get(mid).trk
-            p = int(clock.strip().split()[0][1])
-            mm, ss = map(int, clock.strip().split()[1].split(":"))
+            parts = clock.strip().upper().split()
+            mm, ss = map(int, parts[-1].split(":"))
+            # the clock tells the half: under 45:00 is the first, 45:00 on the second (an old-style "P1 47:10"
+            # still reaches first-half stoppage time)
+            p = int(parts[0][1]) if len(parts) > 1 and parts[0].startswith("P") else (1 if mm < 45 else 2)
             f = trk.frames[trk.period == p].min() + ((mm * 60 + ss) - (45 * 60 if p == 2 else 0)) * core.FPS
             i0 = int(np.clip(np.searchsorted(trk.frames, f), 0, len(trk.frames) - 1))
         except Exception:
-            return no_update, "Type a clock like P1 12:34", no_update
+            return no_update, "Type a clock like 12:34", no_update
         return fresh(precompute_free(int(mid), i0)), "", None
     if not cell or not view or cell["row"] >= len(view):
         return no_update, no_update, no_update
@@ -1503,12 +1510,15 @@ def review_reveal(n, cur):
 def review_panel(cur, blind, _qv):
     qs = review.questions(core)
     editor = [html.Div(className="review-edit-row", children=[
-        html.Span(("Blind · " if q["stage"] == "blind" else "After · ") + q["text"]),
+        html.Span({"credited": "Credited · ", "uncredited": "Not credited · "}.get(q.get("applies"), "All · ")
+                  + q["text"]),
         html.Button("Delete", id={"type": "rq-del", "q": q["id"]}, className="review-del")]) for q in qs]
     if not cur:
         return "Pick a case from the list.", [], [], "", True, editor
     a = review.answers(core, cur["set"])
     row = a.loc[cur["case_id"]] if cur["case_id"] in a.index else {}
+    C = review.cases(core, cur["set"]).set_index("case_id")
+    case = C.loc[cur["case_id"]] if cur["case_id"] in C.index else pd.Series(dtype=object)
 
     def block(stage, disabled):
         return [html.Div(className="review-q" + (" review-q--off" if disabled else ""), children=[
@@ -1517,39 +1527,35 @@ def review_panel(cur, blind, _qv):
                            id={"type": "rq", "q": q["id"]}, inline=True, className="review-ynu",
                            inputStyle={"marginRight": "4px"}, labelStyle={"marginRight": "14px"},
                            options=[dict(o, disabled=disabled) for o in YNU])])
-            for q in qs if (q["stage"] == "blind") == (stage == "blind")]
+            for q in qs if (q["stage"] == "blind") == (stage == "blind") and review.applies(q, case)]
 
     head = f"Case {cur['case_id']} · {cur['k']} of {cur['n']}" + ("" if blind else " · model shown")
     if not blind:                                   # say what the model decided, so an empty pitch isn't a puzzle
-        C = review.cases(core, cur["set"]).set_index("case_id")
         if cur["case_id"] in C.index:
             head = [html.Div(head), dcc.Markdown(review.model_call(C.loc[cur["case_id"]]), className="review-call")]
     notes = str(row.get("notes", "")) if len(row) else ""
     return head, block("blind", not blind), block("revealed", blind), notes, not blind, editor
 
 
-# One-click answers for a good play (Ben's defaults). Only questions in the checklist are filled; anything else
-# already answered is left as it is. Filling the radios triggers review_save, so the answers are saved at once.
-GOOD_BLIND = {"movement_real": "y", "defender_pulled": "y", "space_opened": "y", "data_issue": "n"}
-GOOD_AFTER = {"dragged_correct": "y", "missed_defender": "n", "space_correct": "y", "suggestion_sensible": "y",
-              "contested_correct": "y"}
+# One click for a case the model got right (checklist 2). Only the questions shown for the case are filled; anything
+# else already answered is left as it is. Filling the radios triggers review_save, so the answers are saved at once.
+GOOD_AFTER = {"run_real": "y", "pull_real": "y", "dragged_correct": "y", "missed_defender": "n", "space_correct": "y",
+              "suggestion_sensible": "y", "contested_correct": "y", "data_issue": "n"}
 
 
 @app.callback(Output({"type": "rq", "q": ALL}, "value", allow_duplicate=True),
-              Input("review-good-blind", "n_clicks"), Input("review-good-after", "n_clicks"),
+              Input("review-good-after", "n_clicks"),
               State({"type": "rq", "q": ALL}, "id"), State({"type": "rq", "q": ALL}, "value"),
               State("review-case", "data"), prevent_initial_call=True)
-def review_good(_b, _a, ids, values, cur):
+def review_good(_a, ids, values, cur):
     if not cur or not ids:
         return no_update
-    preset = GOOD_BLIND if dash_ctx.triggered_id == "review-good-blind" else GOOD_AFTER
-    return [preset.get(i["q"], v) for i, v in zip(ids, values)]
+    return [GOOD_AFTER.get(i["q"], v) for i, v in zip(ids, values)]
 
 
-@app.callback(Output("review-good-blind", "disabled"), Output("review-good-after", "disabled"),
-              Input("blind", "data"), Input("review-case", "data"))
-def review_good_enabled(blind, cur):       # blind answers lock at the reveal; after-model answers need the reveal
-    return (not cur) or (not blind), (not cur) or bool(blind)
+@app.callback(Output("review-good-after", "disabled"), Input("blind", "data"), Input("review-case", "data"))
+def review_good_enabled(blind, cur):       # the answers need the reveal
+    return (not cur) or bool(blind)
 
 
 @app.callback(Output("review-saved", "children"), Input({"type": "rq", "q": ALL}, "value"),
