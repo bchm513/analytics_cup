@@ -40,6 +40,7 @@ analytics-cup-football/
 │   ├── check_other_pulls.py   would the pulled-by-another-teammate rule take the right credits away?
 │   ├── check_short_small.py   how much of the review pool is too short to judge or opens too little space?
 │   ├── check_pull_and_run.py  where would a minimum pull, or a stricter run test, separate review answers?
+│   ├── compare_versions.py    did a rescore change any movement, credit or space number? (two versions)
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -145,7 +146,7 @@ From the Anaconda Prompt, in the project folder (keep the quotes; the path has s
 cd "C:\path\to\analytics-cup-football"
 ```
 
-**1. Pipeline** (all the scoring; 30–45 min on a rescore, a few minutes when cached)
+**1. Pipeline** (all the scoring; over an hour on a full rescore (v_final, Dec 2026), a few minutes when cached)
 
 ```
 jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=-1 notebooks\01_pipeline.ipynb
@@ -763,6 +764,41 @@ the suggestion is the best runner into that space, and several runners can still
 and says how many others the movement pulled. Two after-reveal questions are reworded (same ids, so earlier answers
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
+
+**docs/METHODS.md (2026-12-10).** The model written out as equations, every constant as the code has it: player
+influence and pitch control (Fernández & Bornn 2018), value and reach, the leave-one-match-out expected spot with the
+start offset, the stand-out and pull tests, the counterfactual space and its opponent's-half share, arrival times,
+margins and free room, the two pass models, suggestion quality and usable space, and the review. Math is GitHub
+Markdown ($…$, $$…$$). The README (Ben's wording) can link it in one line.
+
+**v_final (2026-12-10).** Ben reruns everything as `PIPELINE_VERSION = "v_final"` before the final review, for
+completeness. Nothing in movement detection or scoring (score_run) changed after v11 (`OTHER_PULL_RULE` is off), so
+the movements, credited defenders and space numbers should come out identical; `scripts/compare_versions.py v11
+v_final` checks that match by match. What does change: anything computed by the current pass and room models
+(suggestions, usable space, which `score_usable.py` recomputes) and everything labeled with the version (results files,
+review sets, the usable-space file, the start-up cache). Order: extract_core, rescore in 01_pipeline, run_all
+(pass model, room threshold, usable space), compare_versions, count_examples, then draw the final 300.
+
+**Final review format (2026-12-10).** Ben: the final review shows every credited defender (as in set 18), one set of
+300 drawn and graded as usual, avoiding "unsure". The set-size box now goes to 400 (was 200). Report the tally's
+"random draws only" column (the "top" draws, about 10%, are picked for their space).
+
+**Set 18 and checklist 2 so far (2026-12-10).** Set 18 (every credited defender shown): credited 18 — really pulled
+12 of 14 (R21: one of three defenders not drawn; R25), right attacker 17 of 17, contours 16 of 17 (R25), suggestion
+and contested call 18 of 18; not credited 12 — no missed pulls (11 of 11), real runs 8 of 8 (4 unsure). Sets 15–18
+together (120 cases; 95% intervals): credited real runs 59 of 59, really pulled 46 of 51 (90.2%, 79.0–95.7), right
+attacker 52 of 57 (91.2%, 81.1–96.2), no extra defender missed 68 of 68, contours 61 of 62, suggestion 68 of 68,
+contested call 67 of 67; uncredited: no missed pull 49 of 50 (98.0%), real runs 35 of 43 (81.4%, mostly before the
+stand-out rule). Unsure answers are the main drag on sample size ("not sure if this is a real run": 9 in set 18).
+Note: from set 18, "really pulled" covers every marked defender, so one wrong defender among three makes the case "no":
+stricter than sets 15–17 (one defender), so keep one format for the final review.
+
+**The pull line only while the mover is pulling (2026-12-10).** Ben (set 17, R26): a line jumping to another player
+(the one on the ball) is confusing. `space.js` now draws the dotted mover-to-defender line only on frames where the
+per-frame attribution says a considered mover is pulling him (`kind == "pulled"`); "pressing the ball", "didn't
+track back" and "nobody nearby" draw no line, so the line appears while the pull is on and disappears when it stops.
+Display only: the credit is still decided once over the whole movement; hovering the defender's circle still says
+which case it is.
 
 **Every credited defender shown again; no questions before the reveal (2026-12-10).** Ben: show every defender the
 movement is credited with, which makes "missed defender" useful on credited cases again; and don't show the grayed-out

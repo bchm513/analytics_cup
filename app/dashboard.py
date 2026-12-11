@@ -1131,7 +1131,7 @@ app.layout = html.Div(className="shell", children=[
                 dcc.Dropdown(id="review-set", clearable=False, placeholder="No review set yet: draw one below",
                              className="verify-select"),
                 html.Div(className="review-new", children=[
-                    dcc.Input(id="review-n", type="number", min=5, max=200, step=1, value=30, className="review-n"),
+                    dcc.Input(id="review-n", type="number", min=5, max=400, step=1, value=30, className="review-n"),
                     html.Button("Draw a new review set", id="review-new", className="primary"),
                 ]),
                 dcc.Checklist([{"label": "Also draw movements the model didn't credit (no contours; measures misses)",

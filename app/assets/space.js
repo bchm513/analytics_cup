@@ -564,7 +564,9 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
         for (const p of f.players) at[p[0]] = p;
         for (const d of f.drag) {
           const m = at[d[5]];
-          if (!m || d[6] === "left" || d[6] === "none") continue;   // nobody (nearby) pulled him: no line
+          // only while a considered mover is actively pulling him (2026-12-10, Ben): no line to the player on the
+          // ball, and none when he didn't track back or nobody nearby explains it; the line goes when the pull stops
+          if (!m || d[6] !== "pulled") continue;
           traces.push({type: "scatter", mode: "lines", x: [m[2], d[2]], y: [m[3], d[3]], hoverinfo: "skip",
                        line: {color: `rgba(${rgbOf(TC.att)},0.45)`, width: 1.3, dash: "dot"}});
         }
