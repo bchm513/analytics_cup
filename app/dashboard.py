@@ -982,9 +982,8 @@ passer, for example); when the broadcast camera cuts to a close-up, off-screen p
 team's movers in the same moment."""),
     ("Pass-success model", """How likely a pass played into the spot is to reach the receiver: fitted to SkillCorner's
 own completion estimates for every passing option in the data, from what the tracking shows (pass length, how close
-defenders are to the pass's path and to the spot, the passer's and receiver's turns, the receiver's distance, time and
-speed toward the spot, the pressure on the passer, whether the ball or the runner arrives first, width and xThreat
-gain), then calibrated to whether real passes reached their man. It ranks real passes almost as well as SkillCorner's
+defenders are to the pass's path and to the spot, the passer's turn, the pressure on the passer, whether the ball or the
+runner arrives first, width and xThreat gain), then calibrated to whether real passes reached their man. It ranks real passes almost as well as SkillCorner's
 own estimate (AUC 0.865 against 0.896).
 Below a 70.0% chance the suggestion is called *contested*; a pass the running passer would have to turn 120° or more
 from his run to play is contested too (*against his run*). The arrow and the contours fade from the team's color toward

@@ -31,10 +31,12 @@ In 2018, Fernández & Bornn defined space generation, opening space for teammate
 - **Pass success.** On 16,054 real passes, each from a match the model never saw, it separates completed from failed
   passes nearly as well as SkillCorner's own estimate (AUC 0.87 against 0.90), and its percentages match what
   happened. A pass under 70% counts as contested.
-- **By eye.** A blind review of 60 cases: movement real 96%, pulled defenders correct 90%.
-**TEMPORARY NEED TO UPDATE ONCE MODEL IS TWEAKED**
+- **By eye.** 310 movements graded in the dashboard with the model on screen (264 drawn at random; details in
+  [docs/FINAL_REVIEW.md](docs/FINAL_REVIEW.md)). When the model credits a pull, the defender was really pulled out of
+  position 79% of the time and by the right attacker 80%; the space drawn was right 92%, the suggested teammate
+  sensible 99% and the open/contested call right 99%. When it credits nothing, it missed a real pull 9% of the time.
 
-![Space created by SkillCorner runs and other off-ball movement](docs/img/space_map.png)
+![Space created by SkillCorner runs and other off-ball movement](docs/img/space_by_group.png)
 **TEMPORARY NEED TO UPDATE**
  
 ## What it finds

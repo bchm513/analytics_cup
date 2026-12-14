@@ -41,6 +41,7 @@ analytics-cup-football/
 │   ├── check_short_small.py   how much of the review pool is too short to judge or opens too little space?
 │   ├── check_pull_and_run.py  where would a minimum pull, or a stricter run test, separate review answers?
 │   ├── compare_versions.py    did a rescore change any movement, credit or space number? (two versions)
+│   ├── feature_importance.py  which inputs the two pass models lean on (permutation importance, held out)
 │   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
@@ -764,6 +765,34 @@ the suggestion is the best runner into that space, and several runners can still
 and says how many others the movement pulled. Two after-reveal questions are reworded (same ids, so earlier answers
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
+
+**Final review (2026-12-14).** 310 cases on v_final, all answered yes/no, every credited defender shown; full write-up
+in `docs/FINAL_REVIEW.md`, README "By eye" bullet and METHODS §9 updated. Random draws (140 credited, 124 not):
+really pulled 78.6% (71.1–84.6), right attacker 80.0% (72.6–85.8), both 67.1%, no other defender missed 95.7%, contours
+92.1%, suggestion 98.6%, contested call 98.6%; uncredited: no missed pull 91.1%, real run 78.2%. Carries 91% / 88%
+against off-ball runs 73% / 74% (really pulled / right attacker). Notes: another attacker pulled him (20), minimal pull
+or defender doing his job (17), another defender also pulled (14), tracking back or moving with the play (15),
+kickoffs (4; not treated as set pieces), possession tagging (15), tracking (12). About 10 points lower than
+development, mostly because there were no "unsure" answers this time.
+
+**Feature importance (2026-12-14).** `scripts/feature_importance.py`: permutation importance for the two pass models,
+held out by match (5 folds; each input shuffled 5 times on the left-out matches). Pass success is scored by AUC on
+held-out real passes, played by AUC on held-out options, with the comparison inputs (`reach`, `reach_gap`, `xt_gap`)
+built as `fit_pass_model.py` builds them. Writes `data/outputs/feature_importance.csv` and
+`figures/feature_importance_pass_success.png` / `_played.png` (plain-language labels). Correlated inputs share their
+importance; it says how much the model uses an input, not the direction. The rest of the project has no learned
+weights to rank: the space model is rules, the expected spot depends on the ball's position, the keep curve on room.
+
+Ben's run (v_final, 48,274 options, 16,054 passes). Pass success leans on the pass's path (nearest defender to it
++0.015 AUC, defenders in it +0.012, defender's time to it, defenders near it), the forward distance (+0.011) and the
+nearest defender to the spot (+0.009). Played leans on the nearest defender to the ball (+0.026), to the spot, the
+receiver's speed, the forward and sideways distance, the chance it arrives and the receiver's lead at the spot; the
+comparison with the best other option adds little (+0.002, +0.000). **Finding:** `recv_dist`, `recv_closing`,
+`turn_deg` and `t_run` show exactly zero in both models: SkillCorner's options are passes to where each teammate
+stands, so in training they are constant (distance 0) and the trees never split on them. In the dashboard (spots ahead
+of a runner) they change nothing; runners still get different numbers through the spot, path and timing inputs and
+through free room. Documented as a limitation in METHODS.md and the About text corrected; the fix (train on real passes
+to where the ball went) is for after the submission.
 
 **docs/METHODS.md (2026-12-10).** The model written out as equations, every constant as the code has it: player
 influence and pitch control (Fernández & Bornn 2018), value and reach, the leave-one-match-out expected spot with the
