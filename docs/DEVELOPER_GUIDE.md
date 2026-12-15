@@ -1486,3 +1486,20 @@ dashboard and plays load. The one-off check scripts (`check_*`, `compare_version
 `show_aerial`, `tidy_in_place`) moved to `scripts/dev/`, listed in `scripts/dev/README.md`; `scripts/` now holds only
 what the pipeline and the quick view run. README step 4 shortened ("both players' turns" for the passer's and receiver's turns, both pass-model
 features).
+
+**Final results numbers (2026-12-15).** `docs/RESULTS.md` rewritten from the `v_final` outputs
+(`validation_scorecard.csv`, `run_comparison/report.md`, `zones/summary.md`). Changes from the earlier draft: standing
+still 0% (was 2%); random moments credited with a pull 2% against 24% (was 6% against 22%); SkillCorner runs 2.5×
+ordinary movement, which now creates space 7% (was 1.8× and 10%); untagged movements 63% of all space (was 71%);
+baselines 7.1 m and 23.3 m; ranking robustness Spearman 0.91–1.00; zones and team/player leaders updated. New section
+"What it doesn't show": the suggested teammate does not predict the next pass (11% against 12% by chance), and the
+SkillCorner line-flag and dangerous-run checks are not clear differences. README results bullets updated to match
+(995 words with code). The pass-model AUC (0.87 against 0.90) comes from `pass_model_report.md` and was not in these
+outputs. The scorecard's blind-review row still reads "pending"; the final review's numbers are in FINAL_REVIEW.md.
+
+**Scorecard review row (2026-12-15).** Notebook 02's last scorecard row now carries the final review's rates from
+`docs/FINAL_REVIEW.md` (the 264 random cases: defender really pulled 79%, right attacker 80%, space right 92%,
+suggestion sensible 99%, missed pull 9%) instead of "pending". `review.tally` is not used for it because it counts the
+picked "top" and patchy-tracking cases too. `scripts/dev/update_scorecard_review.py` writes the same row into
+scorecards already saved, without rerunning the notebook. RESULTS.md's pass-model line now gives the 16,054 held-out
+passes and the Brier scores (0.099 against SkillCorner's 0.084), confirmed from `pass_model_report.md`.

@@ -12,4 +12,5 @@ explains itself at the top of the file. Run them from the project folder, e.g. `
 | `check_pull_and_run.py` | would a minimum pull, or a stricter run test, separate the review answers? |
 | `count_keeper_kicks.py` | how many movements long keeper kicks from open play leave out |
 | `show_aerial.py` | set-piece restarts where the ball flew over players |
+| `update_scorecard_review.py` | Writes the final review's rates into a saved validation scorecard (replaces the old "pending" row) without rerunning notebook 02 |
 | `tidy_in_place.py` | moves anything outside the clean project into `_archive/` (dry run first) |

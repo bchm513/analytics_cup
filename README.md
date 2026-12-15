@@ -22,9 +22,9 @@ his team's block, weighted by how close the ball was to where it is now, for eac
 
 ## Results
 
-- **Few false alarms.** Players standing still are credited with space 2% of the time; random moments are credited with a pull 6% of the time, against 22% for real standout movements.
+- **Few false alarms.** Players standing still are never credited with space; random moments are credited with a pull 2% of the time, against 24% for real standout movements.
 - **Better expected positions.** Defenders sit a median 6.6 m from their expected spot, closer than simpler models.
-- **Agrees with SkillCorner.** SkillCorner's off-ball runs create space 1.8× as often as ordinary movement, and the pass model nearly matches SkillCorner's own estimate on unseen matches (AUC 0.87 against 0.90).
+- **Agrees with SkillCorner.** SkillCorner's off-ball runs create space 2.5× as often as ordinary movement, and the pass model nearly matches SkillCorner's own estimate on unseen matches (AUC 0.87 against 0.90).
 - **By eye.** In 310 graded movements, credited pulls were real 79% of the time and by the right attacker 80%; the suggested teammate was sensible 99% of the time.
 
 The by-eye figures come from 310 movements graded in the dashboard, about 10% of the movements eligible for review; see [docs/FINAL_REVIEW.md](docs/FINAL_REVIEW.md). Full results: [docs/RESULTS.md](docs/RESULTS.md).
