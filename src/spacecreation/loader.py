@@ -306,11 +306,19 @@ class CalibratedChoiceModel:
         return self.calibrator.predict(p) if self.calibrator is not None else p
 
 
+MODELS_DIR = "models"     # fitted on all 20 matches and kept in the repository, so a quick run uses them too
+QUICK_BUNDLE_DIR = "quick_results"   # the full run's results for the two quick matches (scripts/export_quick_bundle.py)
+
+
 def load_pass_model(root: Path, out: Path):
-    """The pass-success model from scripts/fit_pass_model.py (data/outputs/pass_model.pkl, also used in quick mode),
-    or None, in which case core.pass_success uses its stand-in."""
+    """The pass-success model from scripts/fit_pass_model.py: data/outputs/pass_model.pkl from a full run, else the
+    copy kept in models/ (what a fresh clone's quick run uses). None means core.pass_success uses its stand-in;
+    core.PASS_MODEL_SOURCE says which ("full run", "models/", "stand-in")."""
     import pickle
-    for f in (Path(root) / "data" / "outputs" / PASS_MODEL_FILE, Path(out) / PASS_MODEL_FILE):
+    core.PASS_MODEL_SOURCE = "stand-in"
+    for f, src in ((Path(root) / "data" / "outputs" / PASS_MODEL_FILE, "full run"),
+                   (Path(out) / PASS_MODEL_FILE, "full run"),
+                   (Path(root) / MODELS_DIR / PASS_MODEL_FILE, "models/")):
         if f.exists():
             try:
                 with open(f, "rb") as fh:
@@ -320,9 +328,11 @@ def load_pass_model(root: Path, out: Path):
                 core.CHOICE_AUC = float(m.get("choice_auc", float("nan")))
                 core.PASS_MODEL_FEATURES = list(m.get("features") or core.PASS_FEATURES)   # what each was fitted on
                 core.CHOICE_FEATURES = list(m.get("choice_features") or core.PASS_MODEL_FEATURES)
+                core.PASS_MODEL_SOURCE = src
                 return CalibratedPassModel(m["model"], m.get("calibrator"))
             except Exception as e:                          # an unreadable file: say so and carry on without it
                 print(f"Couldn't load {f} ({e}); using the stand-in pass model.")
+                core.PASS_MODEL_SOURCE = "unreadable"           # usually saved with other numpy/scikit-learn versions
     return None
 
 
@@ -344,11 +354,15 @@ def check_version(out: Path):
         warnings.warn(msg, stacklevel=3)
 
 
-def load_room_threshold(out: Path):
-    """ROOM_MIN_M2 from scripts/fit_room_threshold.py (data/outputs/room_threshold.json); the default in core.py
-    stays when it hasn't been run."""
+def load_room_threshold(out: Path, root: Path | None = None):
+    """ROOM_MIN_M2 from scripts/fit_room_threshold.py (data/outputs/room_threshold.json, else the copy in models/);
+    the default in core.py stays when neither exists."""
     import json
     f = Path(out) / "room_threshold.json"
+    if not f.exists() and root is not None:
+        f = Path(root) / "data" / "outputs" / "room_threshold.json"
+    if not f.exists() and root is not None:
+        f = Path(root) / MODELS_DIR / "room_threshold.json"
     if f.exists():
         try:
             d = json.loads(f.read_text())
@@ -360,6 +374,28 @@ def load_room_threshold(out: Path):
 
 
 USABLE_FILE = "usable_space.csv"
+
+
+GROSS_FILE = "space_gross.csv"   # scripts/add_gross_space.py
+
+
+def merge_gross(runs, out):
+    """Gross space (what the pull opened) and lost space (what the pulled defenders now cover) per movement, from
+    scripts/add_gross_space.py, unless the results already have them (a rescore with the current code). Movements that
+    pulled nobody have 0 for both; credited ones not in the file stay empty."""
+    if "created_gross" in runs and runs.created_gross.notna().any():
+        return runs
+    runs = runs.copy()
+    none = runs.n_dragged.fillna(0) <= 0
+    runs["created_gross"] = np.where(none, 0.0, np.nan)
+    runs["created_lost"] = np.where(none, 0.0, np.nan)
+    f = Path(out) / GROSS_FILE
+    if f.exists():
+        G = pd.read_csv(f).set_index("run_index")
+        hit = runs.index.intersection(G.index)
+        runs.loc[hit, "created_gross"] = G.loc[hit, "created_gross"].values
+        runs.loc[hit, "created_lost"] = G.loc[hit, "created_lost"].values
+    return runs
 
 
 def merge_usable(runs: pd.DataFrame, out: Path) -> pd.DataFrame:
@@ -387,7 +423,8 @@ def _startup_key(mids, out):
     """Everything the loaded state depends on: the version, the matches, every input file's time stamp, this file's
     and core.py's (code changes) and the set-piece settings. Any change means a fresh load."""
     import hashlib
-    files = [out / "runs_enriched.pkl", out / "runs_full.pkl", out / "passes.csv", out / USABLE_FILE,
+    files = [out / "runs_enriched.pkl", out / "runs_full.pkl", out / "runs.pkl", out / "passes.csv", out / USABLE_FILE,
+             out / GROSS_FILE, out / "expected_positions.pkl", out / "value_surface.pkl",
              core.CACHE_DIR / "expected_positions.pkl", Path(__file__), Path(core.__file__)]
     for m in mids:
         d = core.DATA_DIR / "matches" / str(m)
@@ -474,14 +511,20 @@ def init(root, match_ids=None, verbose=True):
     root = Path(root).resolve()
     quick = os.environ.get("SPACECREATION_QUICK", "") == "1"   # quick mode: pose matches, separate folders
     work = root / "data" / "quick" if quick else root / "data"
+    # quick mode reads the full run's saved results (quick_results/) unless it is rescoring the two matches itself
+    # (run_all.py --quick --rescore sets SPACECREATION_QUICK_LOCAL=1, and the notebooks always score)
+    bundle = root / QUICK_BUNDLE_DIR
+    core.QUICK_BUNDLE = bool(quick and (bundle / "runs.pkl").exists()
+                             and os.environ.get("SPACECREATION_QUICK_LOCAL", "") != "1")
     core.ROOT = root
     core.QUICK = quick
     core.DATA_DIR = root / "data" / "opendata" / "data"
     core.CACHE_DIR = work / "cache"
-    core.OUT_DIR = work / "outputs"
+    core.OUT_DIR = bundle if core.QUICK_BUNDLE else work / "outputs"
+    core.CACHE_DIR.mkdir(parents=True, exist_ok=True)
     core.FIG_DIR = root / "figures" / "quick" if quick else root / "figures"
     core.PASS_MODEL = load_pass_model(root, core.OUT_DIR)
-    load_room_threshold(core.OUT_DIR)
+    load_room_threshold(core.OUT_DIR, root)
     if quick and not match_ids:
         match_ids = core.QUICK_MATCHES
     if not (core.DATA_DIR / "matches").is_dir():
@@ -511,8 +554,11 @@ def init(root, match_ids=None, verbose=True):
     mins["team"] = mins.team_id.map(core.team_names)
     core.mins = mins
     core.value_surface = core.fit_value_surface(core.events_all)
+    if core.QUICK_BUNDLE and (bundle / "value_surface.pkl").exists():   # the full run's, from all 20 matches
+        with open(bundle / "value_surface.pkl", "rb") as fh:
+            core.value_surface = _NotebookUnpickler(fh).load()
 
-    ep_path = core.CACHE_DIR / "expected_positions.pkl"
+    ep_path = bundle / "expected_positions.pkl" if core.QUICK_BUNDLE else core.CACHE_DIR / "expected_positions.pkl"
     if not ep_path.exists():
         raise FileNotFoundError(f"{ep_path} not found — run the notebook once first")
     with open(ep_path, "rb") as fh:
@@ -521,11 +567,13 @@ def init(root, match_ids=None, verbose=True):
 
     out = core.OUT_DIR
     check_version(out)
-    runs_path = out / "runs_enriched.pkl" if (out / "runs_enriched.pkl").exists() else out / "runs_full.pkl"
+    runs_path = (out / "runs.pkl" if core.QUICK_BUNDLE else
+                 out / "runs_enriched.pkl" if (out / "runs_enriched.pkl").exists() else out / "runs_full.pkl")
     with open(runs_path, "rb") as fh:
         core.RUNS = play_flags(space_zones(_attacking_half(_NotebookUnpickler(fh).load())))
     core.PASSES = pd.read_csv(out / "passes.csv") if (out / "passes.csv").exists() else pd.DataFrame()
     core.RUNS = merge_usable(core.RUNS, out)
+    core.RUNS = merge_gross(core.RUNS, out)
     core.RUNS = add_live_window(core.RUNS, core.PASSES)
     if cache_file is not None:
         _startup_save(cache_file)

@@ -138,6 +138,14 @@ function rgbOf(hex) {
 }
 
 // the two clubs' colors in this play (attack = team on the ball); falls back to red/blue
+// summaries that are still Markdown (team plays, moments): bold and line breaks are all they use
+function mdLite(t) {
+  if (!t || t.trim().startsWith("<")) return t;
+  const esc = t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return "<p>" + esc.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*(.+?)\*/g, "<i>$1</i>")
+    .replace(/ {2}\n/g, "<br>").replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>") + "</p>";
+}
+
 function teamCols(data) {
   const c = (data && data.colors) || {};
   return {att: c.att || C.att, dfn: c.dfn || C.def, attText: c.att_text || "#ffffff", dfnText: c.dfn_text || "#ffffff",
@@ -424,7 +432,14 @@ function legendHtml(layers, items, sel, data) {
 
 window.dash_clientside = Object.assign({}, window.dash_clientside, {
   space: {
-    legend: function (layers, items, sel, data, blind) { return blind ? "" : legendHtml(layers, items, sel, data); },
+    // written into #legend directly: dcc.Markdown's HTML parser mangles inline SVG (the swatches came out as blank
+    // 300x150 boxes with newer dash versions)
+    legend: function (layers, items, sel, data, blind) {
+      const h = blind ? "" : legendHtml(layers, items, sel, data);
+      const el = document.getElementById("legend");
+      if (el) el.innerHTML = h ? `<p>${h}</p>` : "";
+      return h;
+    },
     highlightRow: function (active, base, rows) {
       // team colors (red home, blue away) on team names, plus a mark on the clicked row (a DataTable keeps no selection of its own)
       base = base || [];
@@ -732,6 +747,8 @@ window.dash_clientside = Object.assign({}, window.dash_clientside, {
       const mid = data.key && data.key.match;                    // the game id, small and gray, after the title
       const withId = mid ? [title, {namespace: "dash_html_components", type: "Span",
                                     props: {className: "match-id", children: `  ${mid}`}}] : title;
+      const sumEl = document.getElementById("summary");   // HTML table, written straight into the page
+      if (sumEl) sumEl.innerHTML = blind ? "" : mdLite(data.summary || "");
       return [data.frames.length - 1, marks, blind ? "" : data.summary, withId, col ? {color: col} : {}];
     },
 

@@ -20,7 +20,6 @@ his team's block, weighted by how close the ball was to where it is now, for eac
 
 <img src="docs/img/dashboard.gif" alt="The dashboard playing back a movement: a pulled defender, the space it opens and the best-placed teammate" width="600">
 
-
 ## Results
 
 - **Few false alarms.** Players standing still are credited with space 2% of the time; random moments are credited with a pull 6% of the time, against 22% for real standout movements.

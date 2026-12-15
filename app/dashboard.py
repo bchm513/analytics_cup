@@ -53,6 +53,18 @@ if args.quick:
     os.environ["SPACECREATION_QUICK"] = "1"
 core = loader.init(args.root)
 CTX = loader.ContextCache(size=3)
+# one match's tracking is built at a time: the showcase preloading (below) and a click must not build the same match
+# twice side by side
+import threading  # noqa: E402
+_CTX_LOCK, _ctx_get = threading.RLock(), CTX.get
+
+
+def _ctx_get_locked(mid):
+    with _CTX_LOCK:
+        return _ctx_get(mid)
+
+
+CTX.get = _ctx_get_locked
 PLAYS: dict = {}
 
 
@@ -121,6 +133,8 @@ def verify_mask(key):
         return col("has_pass").eq(True) & col("ben_id").notna() & ~col("hit_top1").eq(True)
     if key == "option":
         return col("ben_is_option").eq(True)
+    if key == "showcase":
+        return pd.Series(V.index.isin(SHOWCASE), index=V.index)
     if key == "review":
         return col("review_case_id").notna()
     if key == "review_bad":
@@ -138,6 +152,55 @@ VERIFY_OPTS = [("sk", "Matched to a SkillCorner run", False),
                ("option", "Predicted runner was a SkillCorner passing option", True),
                ("review", "In the blind review", True),
                ("review_bad", "Blind review disagreed with the model", True)]
+QUICK = bool(getattr(core, "QUICK", False))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Showcase plays (app/showcase.csv): the list the dashboard opens on in quick mode, in the file's order. One row per
+# movement: match_id, player (as shown in the list), clock (mm:ss, the movement's start as shown in the list),
+# optional frame_start (exact; otherwise the clock is matched within SHOWCASE_TOL_S), and a note for yourself.
+# ---------------------------------------------------------------------------------------------------------------------
+SHOWCASE_FILE = APP_DIR / "showcase.csv"
+SHOWCASE_TOL_S = 3
+
+
+def load_showcase():
+    """RUNS indices of the showcase plays, in the file's order (rows that match nothing are reported and skipped)."""
+    if not SHOWCASE_FILE.exists():
+        return []
+    try:
+        S = pd.read_csv(SHOWCASE_FILE, comment="#", dtype=str).fillna("")
+    except Exception as exc:
+        print(f"WARNING: couldn't read {SHOWCASE_FILE.name}: {exc!r}")
+        return []
+    R, out = core.RUNS, []
+    for row in S.itertuples():
+        try:
+            mid = int(row.match_id)
+        except (TypeError, ValueError):
+            continue
+        cand = R[(R.match_id == mid) & (R.player_id.map(name).str.strip().str.lower()
+                                        == str(row.player).strip().lower())]
+        if getattr(row, "frame_start", "") not in ("", None):
+            cand = cand[cand.frame_start == int(float(row.frame_start))]
+        elif len(cand) and str(row.clock).strip():
+            try:
+                mm, ss = map(int, str(row.clock).strip().split()[-1].split(":"))
+                p = 1 if mm < 45 else 2
+                secs = (cand.frame_start - period_starts(mid)[p]) / core.FPS + (45 * 60 if p == 2 else 0)
+                gap = (secs - (mm * 60 + ss)).abs()
+                cand = cand[(cand.period == p) & (gap <= SHOWCASE_TOL_S)]
+                cand = cand.loc[[gap[cand.index].idxmin()]] if len(cand) else cand
+            except Exception:
+                cand = cand.iloc[0:0]
+        if len(cand):
+            out.append(int(cand.index[0]))
+        elif mid in set(R.match_id):              # only matches loaded in this run are checked
+            print(f"Showcase: no movement found for {row.player} at {row.clock} in match {mid}")
+    return list(dict.fromkeys(out))
+
+
+SHOWCASE: list = []        # filled once the helpers below exist (see START_VERIFY)
 
 
 def check_tags(idx):
@@ -158,6 +221,61 @@ def check_tags(idx):
     return " ".join(t)
 
 
+def _plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def _x(t):
+    import html as _h
+    return _h.escape(str(t))
+
+
+def play_summary(c, trk, run, team, kind, a, peak, ov, vac, pinfo, timing):
+    """The 'This play' panel as a compact table (HTML): who and what, the space numbers (opened, covered, net, usable),
+    when and where it peaks, the vacated spot and the ball, then the checks against known examples."""
+    def num(v):
+        return "–" if v is None or pd.isna(v) else f"{v:.3f}"
+    gross, lost = getattr(run, "created_gross", np.nan), getattr(run, "created_lost", np.nan)
+    net = float(run.created)
+    rows = [("Space opened", f"<b>{num(gross)}</b> xT·m²"),
+            ("Space covered", f"{num(lost)} xT·m²"),
+            ("Net", f"<b class='{'neg' if net < 0 else ''}'>{net:.3f}</b> xT·m²"
+                    + (f" · {run.created_opp_half:.3f} in the opponent's half" if net > 0 else ""))]
+    if pd.notna(getattr(run, "usable_space", np.nan)):
+        rows.append(("Usable", f"{run.usable_space:.3f} xT·m² ({run.usable_share:.1%} of the net)"))
+    where = where_at_peak(c, (ov["scenes"].get(peak) or core.run_scene(c, run, peak, with_created=True))["created"])
+    rows.append(("Peak", core.match_clock(trk, peak) + (" · " + where.replace(", centered in the ", "")
+                                                        .replace("**", "") if where else "")))
+    rows.append(("Prime window", f"{core.match_clock(trk, ov['w0'])} to {core.match_clock(trk, ov['w1'])}"
+                 if ov["pmax"] > 0 else "none (designed and real space never overlap)"))
+    if vac.get("spot") is not None:
+        verdict = {"clear": "Clear", "overload": "Overloaded: more attackers than defenders can get there",
+                   "covered": "Covered: defenders still hold it"}[vac["cover"]]
+        rows.append(("Vacated spot", f"{verdict}<br><span class='muted'>{_plural(vac['defenders_near'], 'defender')} "
+                                     f"within {core.COVER_R:.0f} m · {_plural(vac['attackers_near'], 'teammate')} "
+                                     f"within {core.COVER_T:.1f} s</span>"))
+    else:
+        rows.append(("Vacated spot", "none"))
+    if pinfo:
+        rows.append(("Ball played", f"{core.match_clock(trk, pinfo['idx'])} · {_x(name(pinfo['passer']))} → "
+                                    f"{_x(name(pinfo['receiver']))}<br><span class='muted'>{timing}, "
+                                    f"{'completed' if pinfo['completed'] else 'not completed'}</span>"))
+    else:
+        rows.append(("Ball played", "no pass in this window"))
+    out = [f"<div class='ps-who'><b>{_x(name(run.player_id))}</b> · {_x(core.team_names.get(team, ''))}</div>",
+           f"<div class='ps-what'>{_x(kind)} · {core.match_clock(trk, a)}</div>",
+           "<table class='ps'>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"]
+    if net < 0:
+        out.append("<p class='ps-note'>The net is negative: where the pulled defenders ended up covers more dangerous "
+                   "ground than the spots they left (usually pulled back toward their own goal), so the pull cost the "
+                   "attack more threat than it opened. The contours show the space it did open.</p>")
+    checks = [l for l in verify_lines(run)[2:] if l]
+    if checks:
+        out.append("<div class='ps-h'>Checks against known examples</div><ul class='ps-checks'>"
+                   + "".join(f"<li>{_x(l)}</li>" for l in checks) + "</ul>")
+    return "".join(out)
+
+
 def verify_lines(run):
     """Checks against known examples for one movement, for the 'This play' panel."""
     idx = int(run.Index)
@@ -174,7 +292,8 @@ def verify_lines(run):
     elif run.kind == "off_ball":
         out.append("SkillCorner: not tagged as a run")
     if not HAS_VALIDATION:
-        out.append("Next-pass and review checks: run notebooks/02_validation.ipynb")
+        if not getattr(core, "QUICK", False):     # the quick run never has them: no instruction it can't follow
+            out.append("Next-pass and review checks: run notebooks/02_validation.ipynb")
         return out
     if v.get("has_pass") in (True, 1) and pd.notna(v.get("receiver")):
         rec = name(int(v.receiver))
@@ -473,21 +592,7 @@ def precompute_play(idx, defender=None):
         timing = (("early" if pinfo["idx"] < ov["w0"] else ("on time" if pinfo["idx"] <= ov["w1"] else "late"))
                   if ov["pmax"] > 0 else "no prime space")
     kind = "Carry" if run.kind == "carry" else f"Off-ball run ({str(run.run_type).replace('_', ' ')})"
-    summary = [f"**{name(run.player_id)}**, {core.team_names.get(team, '')}",
-               f"{kind} at {core.match_clock(trk, a)}",
-               "",
-               f"Space created: **{run.created:.3f} xT·m²** ({run.created_opp_half:.3f} in the opponent's half"
-               + (f"; usable {run.usable_space:.3f}, {run.usable_share:.1%} of it"
-                  if pd.notna(getattr(run, "usable_space", np.nan)) else "") + ")",
-               f"Space peaks at {core.match_clock(trk, peak)}" + where_at_peak(c, (ov["scenes"].get(peak) or
-                                                                                core.run_scene(c, run, peak, with_created=True))["created"]),
-               (f"Prime window: {core.match_clock(trk, ov['w0'])} to {core.match_clock(trk, ov['w1'])}"
-                if ov["pmax"] > 0 else "No prime space (designed and real space never overlap)"),
-               core.cover_text(vac) or "No vacated defender spot",
-               (f"Ball played at {core.match_clock(trk, pinfo['idx'])}: {name(pinfo['passer'])} to "
-                f"{name(pinfo['receiver'])}, {timing}, {'completed' if pinfo['completed'] else 'not completed'}"
-                if pinfo else "No pass in this window")]
-    summary += verify_lines(run)
+    summary = play_summary(c, trk, run, team, kind, a, peak, ov, vac, pinfo, timing)
     sk_run = None
     if int(run.Index) in VERIFY.index and VERIFY.at[int(run.Index), "sk"]:
         v = VERIFY.loc[int(run.Index)]
@@ -499,7 +604,7 @@ def precompute_play(idx, defender=None):
                 grid=dict(xs=r2(g.xs), ys=r2(g.ys), nx=g.nx, ny=g.ny), frames=frames, marks=marks,
                 window_end=pos.get(e), start=pos.get(a, 0), runner_path=path, a_pos=pos.get(a, 0), e_pos=pos.get(e, len(idxs) - 1),
                 movement="carry" if run.kind == "carry" else "run", runner=int(run.player_id),
-                summary="  \n".join(summary), names={str(p): name(p) for p in core.mins.index},
+                summary=summary, names={str(p): name(p) for p in core.mins.index},
                 roles=roles_now(c, idxs[0]),
                 notice=contour_notice(int(run.n_dragged), has_space, umax > 0, lead,
                                       float(run.runner_detected) if pd.notna(run.runner_detected) else None,
@@ -947,6 +1052,14 @@ def _match_opt(m):
 
 
 match_opts = [_match_opt(m) for m in _order if m in _scored]
+SHOWCASE = load_showcase()
+if SHOWCASE:
+    VERIFY_OPTS.insert(0, ("showcase", "Showcase plays", False))
+# quick mode opens on the showcase list (if there is one), in the match of the first showcase play
+# (quick mode without a showcase list: no Verify filter, so the list shows credited pulls, not SkillCorner's runs)
+START_VERIFY = "showcase" if (QUICK and SHOWCASE) else (None if QUICK else "sk")
+START_MATCH = (int(core.RUNS.match_id[SHOWCASE[0]]) if START_VERIFY == "showcase"
+               else (match_opts[0]["value"] if match_opts else None))
 
 PITCH_ITEMS = [("attackers", "Attacking players"), ("defenders", "Defending players"), ("ball", "Ball"),
                ("path", "Path of the movement")]
@@ -1021,8 +1134,13 @@ from open play (35 m or more after a catch or pickup) are left out the same way.
     ("Space created", """Pitch control (Fernández & Bornn) with the pulled defenders where they actually are, minus the
 same with them where they would have been. Each spot is weighted by how valuable it is (a surface fitted to
 SkillCorner's xThreat) and by whether a teammate can reach it. Unit: xT·m², square meters of space each counted by its
-xThreat: 0.5 xT·m² is like 50 m² opened in midfield (xT 0.01) or 5 m² near the edge of the box (xT 0.1). Lists show the
-part in the opponent's half. *Usable space* keeps only the part a pass could realistically exploit (see *Comparing the
+xThreat: 0.5 xT·m² is like 50 m² opened in midfield (xT 0.01) or 5 m² near the edge of the box (xT 0.1). Three
+numbers, over the whole pitch: **Gross** (*space opened*), the space the pulls opened; *space covered*, the ground the
+pulled defenders now cover that they wouldn't have; and **Net**, opened minus covered. The net is **negative** when a
+defender is pulled toward his own goal (tracking a run into the box, say): where he ends up covers more valuable ground
+than the spot he left, so the pull costs the attack more threat than it opens. The contours show the space opened; the
+net says whether it outweighed what was covered. The README's figures use the positive part of the net in the
+opponent's half. *Usable space* keeps only the part a pass could realistically exploit (see *Comparing the
 options*); about half of the opened space is usable at the median."""),
     ("Timeline", """Every play is shown for at least 5 seconds; frames outside the movement's own window are context
 only. *Frame 0*, *Start*, *Peak* (most space), *Prime* (where the space the movement designed and the space the defense
@@ -1048,10 +1166,35 @@ def about_slug(title):
     return "about-" + "".join(ch if ch.isalnum() else "-" for ch in title.lower()).strip("-")
 
 
+QUICK_HIDDEN = {"Blind review", "Team plays"}      # items for the tabs quick mode doesn't show
+
+
+def quick_note():
+    """What a quick run leaves out, shown at the top of the dashboard in quick mode."""
+    src = getattr(core, "PASS_MODEL_SOURCE", "stand-in")
+    if src == "unreadable":
+        pm = ("The pass model (models/pass_model.pkl) couldn't be read with the installed numpy/scikit-learn, so pass "
+              "percentages come from a simple stand-in and are rough.")
+    elif src == "stand-in":
+        pm = ("The pass model wasn't found (models/pass_model.pkl), so pass percentages come from a simple stand-in "
+              "and are rough.")
+    else:
+        pm = "Pass percentages use the pass model fitted on all 20 matches."
+    if getattr(core, "QUICK_BUNDLE", False):
+        return (f"**Quick view: {len(match_opts)} of the 20 matches,** with the full run's saved results (every model "
+                f"fitted on all 20 matches). {pm} Team plays and the blind review are in the full run "
+                f"(`python scripts/run_all.py`).")
+    return (f"**Quick run: {len(match_opts)} of 20 matches.** Where each defender would have been is learned from the "
+            f"other match only (the full run learns it from the other 19), so some pulls differ from the full "
+            f"results. {pm} Team plays and the blind review are in the full run (`python scripts/run_all.py`).")
+
+
 def about_children():
     """The intro, then every item in alphabetical order, each in its own block with an anchor."""
     kids = [dcc.Markdown(ABOUT_INTRO, className="about-intro")]
     for title, text in sorted(ABOUT_ITEMS, key=lambda t: t[0].lower()):
+        if QUICK and title in QUICK_HIDDEN:
+            continue
         kids.append(html.Div(dcc.Markdown(f"**{title}.** " + " ".join(text.split())), id=about_slug(title),
                              className="about-item"))
     return kids
@@ -1060,20 +1203,23 @@ def about_children():
 app.layout = html.Div(className="shell", children=[
     html.Header(className="topbar", children=[
         html.H1("Space Creation Explorer"),
-        dcc.Dropdown(match_opts, match_opts[0]["value"] if match_opts else None, id="match", clearable=False,
-                     className="match-select"),
+        dcc.Dropdown(match_opts, START_MATCH, id="match", clearable=False, className="match-select"),
     ]),
+    *([dcc.Markdown(quick_note(), className="quick-note")] if QUICK else []),
     html.Details(id="about", className="about", children=[
         html.Summary("About this dashboard: what it measures and how to read it"),
         html.Div(about_children(), className="about-body")]),
     html.Div(className="body", children=[
         html.Aside(className="rail", children=[
-            dcc.Tabs(id="mode", value="team", className="mode-tabs", children=[
+            # quick mode (what a grader runs) shows only the individual movements
+            dcc.Tabs(id="mode", value="ind" if QUICK else "team", className="mode-tabs", children=(
+                [dcc.Tab(label="Individual movements", value="ind", className="mode-tab",
+                         selected_className="mode-tab--on")] if QUICK else [
                 dcc.Tab(label="Team plays", value="team", className="mode-tab", selected_className="mode-tab--on"),
                 dcc.Tab(label="Individual movements", value="ind", className="mode-tab",
                         selected_className="mode-tab--on"),
                 dcc.Tab(label="Blind review", value="review", className="mode-tab",
-                        selected_className="mode-tab--on")]),
+                        selected_className="mode-tab--on")])),
             html.Div(id="list-filters", children=[
             dcc.Checklist([{"label": "Off-ball runs", "value": "off_ball"}, {"label": "Carries", "value": "carry"}],
                           ["off_ball", "carry"], id="kinds", className="pills"),
@@ -1082,8 +1228,10 @@ app.layout = html.Div(className="shell", children=[
                            {"label": f"Settled possession ({loader.SETTLED_POSS_S:.0f} s+)", "value": "settled"}],
                           ["opp", "drag", "bu", "settled"], id="filters", className="pills"),
             dcc.Dropdown([{"label": lab + ("" if (HAS_VALIDATION or not needs) else "  (run the validation section)"),
-                           "value": k, "disabled": bool(needs and not HAS_VALIDATION)} for k, lab, needs in VERIFY_OPTS],
-                         "sk", id="verify", clearable=True, placeholder="Verify against known examples…",
+                           "value": k, "disabled": bool(needs and not HAS_VALIDATION)} for k, lab, needs in VERIFY_OPTS
+                          if not (QUICK and needs and not HAS_VALIDATION)       # quick: no options it can't use
+                          and not (QUICK and k.startswith("review"))],          # ...or that belong to the review
+                         START_VERIFY, id="verify", clearable=True, placeholder="Verify against known examples…",
                          className="verify-select"),
             dcc.Dropdown([{"label": lab, "value": k} for k, lab in ZONE_OPTS], None, id="zone", clearable=True,
                          placeholder="Space opened in: any zone", className="verify-select"),
@@ -1093,17 +1241,25 @@ app.layout = html.Div(className="shell", children=[
             html.Div(id="list-loading", children=[
             html.Div(id="ind-wrap", children=[
                 dash_table.DataTable(id="plays", page_size=14, sort_action="native",
-                                     sort_by=[{"column_id": "clock", "direction": "asc"}],
+                                     # the showcase list keeps its own order
+                                     sort_by=[] if START_VERIFY == "showcase" else [{"column_id": "clock",
+                                                                                     "direction": "asc"}],
                                      columns=[{"name": "Team", "id": "team"}, {"name": "Player", "id": "player"},
                                               {"name": "", "id": "kind"}, {"name": "Clock", "id": "clock"},
-                                              {"name": "Space (xT·m²)", "id": "space"}, {"name": "Where", "id": "where"}],
+                                              {"name": "Gross", "id": "gross", "type": "numeric"},
+                                              {"name": "Net", "id": "net", "type": "numeric"},
+                                              {"name": "Where", "id": "where"}],
                                      style_cell_conditional=[
                                          {"if": {"column_id": "team"}, "width": "10%"},
-                                         {"if": {"column_id": "player"}, "width": "22%"},
+                                         {"if": {"column_id": "player"}, "width": "23%"},
                                          {"if": {"column_id": "kind"}, "width": "8%"},
-                                         {"if": {"column_id": "clock"}, "width": "20%"},
-                                         {"if": {"column_id": "space"}, "width": "13%", "textAlign": "right"},
-                                         {"if": {"column_id": "where"}, "width": "27%"}],
+                                         {"if": {"column_id": "clock"}, "width": "12%"},
+                                         {"if": {"column_id": "gross"}, "width": "11%", "textAlign": "right"},
+                                         {"if": {"column_id": "net"}, "width": "12%", "textAlign": "right"},
+                                         {"if": {"column_id": "where"}, "width": "24%", "paddingLeft": "8px"}],
+                                     tooltip_header={"gross": "Space the movement's pulls opened (xT·m²)",
+                                                     "net": "Opened minus what the pulled defenders now cover (xT·m²); "
+                                                            "negative when the pull cost the attack threat"},
                                      tooltip_duration=None,
                                      style_as_list_view=True, style_data_conditional=[], **LIST_TABLE_STYLE)]),
             html.Div(id="team-wrap", children=[
@@ -1185,7 +1341,8 @@ app.layout = html.Div(className="shell", children=[
                 dcc.Slider(id="frame", min=0, max=1, step=1, value=0, marks=None, updatemode="drag",
                            className="timeline"),
                 html.Div(id="clockff", className="clockff", title="Match clock: minutes:seconds:frame (10 a second)")]),
-            dcc.Markdown(id="legend", className="legend", dangerously_allow_html=True),
+            # filled straight into the page by space.legend (Markdown's HTML parser drops the swatches' SVG)
+            html.Div(id="legend", className="legend"), dcc.Store(id="legend-sink"),
             html.Div(className="moment-wrap", children=[
                 html.H2("Where teammates should go at this moment"),
                 dcc.Markdown(id="moment", className="moment", dangerously_allow_html=True),
@@ -1230,7 +1387,8 @@ app.layout = html.Div(className="shell", children=[
             ]),
             html.Div(id="side-normal", children=[
             html.H2("This play"),
-            dcc.Markdown(id="summary", className="summary"),
+            # filled straight into the page by space.timeline (dcc.Markdown's HTML parser drops parts of the table)
+            html.Div(id="summary", className="summary"), dcc.Store(id="summary-sink"),
             html.H2("Selected player"),
             dcc.Markdown(id="player-card", className="summary"),
             html.H2("On the pitch"),
@@ -1273,6 +1431,8 @@ def plays_for(mid, kinds, filters, verify=None, zone=None):
         filters = ()
         if verify == "not_sk":                    # biggest space first, to check the headline examples
             R = R.sort_values("created_opp_half", ascending=False)
+        if verify == "showcase":                  # the showcase file's own order
+            R = R.loc[[k for k in SHOWCASE if k in R.index]]
     if "opp" in filters:
         R = R[R.attacking_half]
     if "drag" in filters:
@@ -1282,11 +1442,14 @@ def plays_for(mid, kinds, filters, verify=None, zone=None):
     if "settled" in filters and "poss_spell_s" in R:
         R = R[~(R.poss_spell_s < loader.SETTLED_POSS_S)]       # unknown spells are kept
     R = R.sort_values("created_opp_half", ascending=False).head(300)
-    if verify != "not_sk":                        # chronological, except when hunting the biggest untagged examples
+    if verify == "showcase":
+        R = R.loc[[k for k in SHOWCASE if k in R.index]]
+    elif verify != "not_sk":                      # chronological, except when hunting the biggest untagged examples
         R = R.sort_values(["period", "frame_start"])
     return [dict(id=int(k), team=club_code(r.team_id), player=name(r.player_id),
                  kind="carry" if r.kind == "carry" else "run",
-                 clock=clock_of(mid, r.frame_start, r.period), space=round(float(r.created_opp_half), 3),
+                 clock=clock_of(mid, r.frame_start, r.period), gross=(round(float(r.created_gross), 3) if pd.notna(getattr(r, "created_gross", np.nan))
+                        else None), net=round(float(r.created), 3),
                  where=where_short(getattr(r, "space_lane", ""), getattr(r, "space_depth", "")))
             for k, r in zip(R.index, R.itertuples())]
 
@@ -1383,7 +1546,8 @@ def load_play(cell, tcell, _go, view, tview, mid, clock):
         return fresh(precompute_free(int(mid), i0)), "", None
     if not cell or not view or cell["row"] >= len(view):
         return no_update, no_update, no_update
-    return fresh(precompute_play(int(view[cell["row"]]["id"]))), "", None
+    k = int(view[cell["row"]]["id"])
+    return fresh(READY[k] if k in READY else precompute_play(k)), "", None
 
 
 
@@ -1627,7 +1791,7 @@ app.clientside_callback(ClientsideFunction("space", "render"),
                         Input("items", "value"), Input("vlayers", "value"), Input("selected", "data"),
                         Input("expanded", "data"), Input("contour-alpha", "value"), Input("contour-fill", "value"),
                         Input("blind", "data"))
-app.clientside_callback(ClientsideFunction("space", "legend"), Output("legend", "children"),
+app.clientside_callback(ClientsideFunction("space", "legend"), Output("legend-sink", "data"),
                         Input("layers", "value"), Input("items", "value"), Input("selected", "data"),
                         Input("playdata", "data"), Input("blind", "data"))
 app.clientside_callback(ClientsideFunction("space", "highlightRow"), Output("plays", "style_data_conditional"),
@@ -1641,7 +1805,7 @@ def _team_styles(mid):
 
 
 app.clientside_callback(ClientsideFunction("space", "timeline"),
-                        Output("frame", "max"), Output("frame", "marks"), Output("summary", "children"),
+                        Output("frame", "max"), Output("frame", "marks"), Output("summary-sink", "data"),
                         Output("play-title", "children"), Output("play-title", "style"), Input("playdata", "data"),
                         Input("blind", "data"))
 app.clientside_callback(ClientsideFunction("space", "notice"),
@@ -1682,7 +1846,71 @@ def _log_load_time():                # once: how long from starting the app to t
               "page request", flush=True)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Preloading, in the background as soon as the server is up (quick mode, or whenever there is a showcase list):
+# 1. every loaded match's tracking (the slow part of the first click in a match: any play a grader picks then opens in
+#    a few seconds), starting with the match the dashboard opens on;
+# 2. the showcase plays, in the list's order, which then open at once.
+# ---------------------------------------------------------------------------------------------------------------------
+READY: dict = {}
+PRELOAD = 15        # how many showcase plays to prepare (0 = none)
+PRELOAD_MATCHES = 3  # tracking kept in memory for this many matches (CTX's size); quick mode has 2
+SHOWCASE_SAVED = "showcase_plays.json.gz"   # scripts/export_showcase.py: showcase plays worked out ahead
+
+
+def load_saved_showcase():
+    """Showcase plays saved in quick_results/ by scripts/export_showcase.py: they open at once, nothing to compute."""
+    f = core.OUT_DIR / SHOWCASE_SAVED
+    if not (getattr(core, "QUICK_BUNDLE", False) and f.exists()):
+        return
+    try:
+        import gzip
+        import json
+        d = json.loads(gzip.decompress(f.read_bytes()))
+        if str(d.get("pipeline_version")) != str(core.PIPELINE_VERSION):
+            print(f"{SHOWCASE_SAVED} is from another pipeline version; showcase plays will be computed", flush=True)
+            return
+        READY.update({int(k): v for k, v in d["plays"].items()})
+        n = sum(k in READY for k in SHOWCASE)
+        print(f"Showcase plays saved ahead: {n} of {len(SHOWCASE[:PRELOAD])}", flush=True)
+    except Exception as exc:
+        print(f"Couldn't read {SHOWCASE_SAVED} ({exc!r}); showcase plays will be computed", flush=True)
+
+
+load_saved_showcase()
+
+
+def preload_showcase():
+    """1. the opening match's tracking; 2. showcase plays not saved ahead (their matches' tracking comes with them);
+    3. the other matches' tracking."""
+    t0 = time.time()
+
+    def warm(mid):
+        try:
+            CTX.get(int(mid))
+            print(f"Tracking ready for match {mid} ({time.time() - t0:.0f} s)", flush=True)
+        except Exception as exc:
+            print(f"Couldn't preload match {mid}: {exc!r}", flush=True)
+
+    if START_MATCH is not None:
+        warm(START_MATCH)
+    todo = [k for k in SHOWCASE[:PRELOAD] if k not in READY]
+    for n, k in enumerate(todo, 1):
+        try:
+            READY[k] = precompute_play(k)
+        except Exception as exc:                      # a play that fails here is computed on click as usual
+            print(f"Showcase play {n} couldn't be prepared: {exc!r}", flush=True)
+            continue
+        print(f"Showcase plays computed: {n} of {len(todo)} ({time.time() - t0:.0f} s)", flush=True)
+    for m in [o["value"] for o in match_opts if o["value"] != START_MATCH][:PRELOAD_MATCHES - 1]:
+        warm(m)
+
+
 if __name__ == "__main__":
+    # only in the process that serves the pages (with --debug, the reloader's child)
+    serving = not args.debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true"
+    if serving and (QUICK or SHOWCASE):
+        threading.Thread(target=preload_showcase, daemon=True).start()
     if SPLASH is not None:          # hand the port over: the loading page reloads into the dashboard on its own
         SPLASH.stop()
     print(f"Server ready after {time.time() - T_START:.1f} s; waiting for the browser", flush=True)

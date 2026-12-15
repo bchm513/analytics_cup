@@ -124,6 +124,18 @@ $$
 S_{\text{opp}} = \max\big(\Delta S(t_1), 0\big) \cdot \frac{\sum_{p:\,x>0} \big[PC - PC_{\text{cf}}\big]^+ V U K}{\sum_{p} \big[PC - PC_{\text{cf}}\big]^+ V U K}
 $$
 
+$\Delta S$ is a **net**: it splits into the space the pull opened and the ground the pulled defenders now cover that
+they wouldn't have,
+
+$$
+\Delta S = G - L,\qquad G = \sum_{p} \big[PC - PC_{\text{cf}}\big]^+ V U \,\Delta A,\qquad
+L = \sum_{p} \big[PC_{\text{cf}} - PC\big]^+ V U \,\Delta A
+$$
+
+The dashboard lists $G$ (*gross*) and $\Delta S(t_1)$ (*net*). The net is negative when $L > G$: typically a defender
+pulled back toward his own goal ends up covering more valuable ground than the spot he left. The README's figures use
+$S_{\text{opp}}$, which counts only a positive net.
+
 **This counterfactual is the model's main difference from Fernández & Bornn.** They measure the space a player gains
 or generates from how control changes over time. Here only the defenders a movement pulled are moved back, so the
 difference isolates that movement's own effect, and it names the defenders and the space each pull opened.

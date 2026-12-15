@@ -889,7 +889,12 @@ def score_run(ctx: MatchContext, run) -> dict:
     pos_mass = np.clip(created_map, 0, None) * vg
     centroid = (pos_mass[:, None] * pts).sum(0) / pos_mass.sum() if pos_mass.sum() > 0 else np.array([np.nan] * 2)
     ctx.created_maps[run.Index] = (e, run.team_id, run.player_id, created_map.astype(np.float32))
-    return dict(created=v_actual - v_drag, conceded=v_drag - v_all, baseline=v_all, v_actual=v_actual,
+    # gross: what the pull opened; lost: what the pulled defenders cover that they wouldn't have (gross - lost = created)
+    _d = pc_actual - pc_drag
+    created_gross = float((np.clip(_d, 0, None) * vg).sum() * ca)
+    created_lost = float((np.clip(-_d, 0, None) * vg).sum() * ca)
+    return dict(created=v_actual - v_drag, created_gross=created_gross, created_lost=created_lost,
+                conceded=v_drag - v_all, baseline=v_all, v_actual=v_actual,
                 naive_change=v_actual - v_start, n_dragged=int(dragged.sum()), abnormal=abnormal,
                 rel_move_m=float(np.linalg.norm(rel_run)),
                 n_dragged_covered=int(covered_drag.sum()),

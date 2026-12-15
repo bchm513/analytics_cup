@@ -81,7 +81,8 @@ saved needs moving.
 From the project folder (needs git with [Git LFS](https://git-lfs.com)):
 
 ```
-python scripts/get_data.py --pose
+python scripts/get_data.py --pose     # every match plus the body-pose files (~3 GB): for a full run
+python scripts/get_data.py --quick    # only the two quick matches' tracking (~190 MB): enough for the quick view
 ```
 
 This clones SkillCorner's open data into `data/opendata`, pulls the tracking files with Git LFS, and (with `--pose`)
@@ -107,7 +108,7 @@ pip install dash plotly huggingface_hub
 Prompts). Windows locks files that are in use, and an install that fails halfway (`WinError 32 ... being used by
 another process`) can leave packages half-replaced.
 
-**Check the environment** (should print `ok` and a numpy version starting with 1):
+**Check the environment** (should print `ok` and the numpy version):
 
 ```
 python -c "import numpy, scipy, sklearn, matplotlib, dash; print('ok', numpy.__version__)"
@@ -121,7 +122,9 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-The versions there are pinned (numpy below 2) so they work together.
+The versions there are pinned to the ones the results were made with (Python 3.11+, numpy 2.3.3, pandas 3.0.1, scipy
+1.16.2, scikit-learn 1.7.2): the saved models and quick results only load reliably, and only give the same numbers,
+with those. Ben's own environment has these versions; the Anaconda advice above dates from before the move to numpy 2.
 
 ---
 
@@ -130,13 +133,14 @@ The versions there are pinned (numpy below 2) so they work together.
 **Everything in one command** (from the project folder):
 
 ```
-python scripts\run_all.py --quick     # two pose matches, separate folders (data/quick), ~15 min, opens the dashboard
+python scripts\run_all.py --quick     # the quick view: opens the dashboard on quick_results/ (nothing to compute)
 python scripts\run_all.py             # all matches: 01 → 02 → 03 → 04 (several hours on a rescore)
 python scripts\run_all.py --skip-analysis   # all matches, scoring only, then the dashboard
 ```
 
-Quick mode (`SPACECREATION_QUICK=1`, set by `--quick`) keeps its own cache, results and figures under `data/quick`
-and `figures/quick`, so it never touches a full run; view it with `python app\dashboard.py --quick`. Executed
+Quick mode (`SPACECREATION_QUICK=1`, set by `--quick`) reads the full run's saved results for the two pose matches
+from `quick_results/` (see *The quick view* below). `--quick --rescore` scores the two matches locally instead, with
+its own cache, results and figures under `data/quick` and `figures/quick`, so it never touches a full run. Executed
 copies of the notebooks go to `data\executed` (or `data\quick\executed`); the notebooks in the repo stay clean.
 
 **Or step by step:**
@@ -351,6 +355,65 @@ pytest
   `02_validation.ipynb` Section 3 to have run (`validation_runs.pkl`); restart the dashboard afterwards.
 
 ---
+
+### The quick view (what a grader runs)
+
+A grader clones the repository and runs, from its folder:
+
+```
+python -m venv .venv
+.venv\Scripts\activate                 # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+python scripts/get_data.py --quick      # the two quick matches' tracking, ~190 MB
+python scripts/run_all.py --quick       # opens the dashboard
+```
+
+Measured on Ben's laptop (2026-12-14): the download is under a minute (clone 181 MB at 16 MB/s plus 186 MB of
+tracking), the dashboard is up a few seconds after `run_all`, and nothing is scored. What makes that work:
+
+- **`quick_results/`** (in the repository, ~43 MB): the full run's results for matches 1925299 and 1996435, written by
+  `scripts/export_quick_bundle.py` at the end of every full `run_all.py`. Movements (`runs.pkl`), passes, usable space,
+  the validation checks, the value surface from all 20 matches and the expected-position model cut down to the league
+  sums plus the two matches' own part (so each is still scored by the model of the other 19), and `manifest.json`
+  (versions, sizes). No tracking. Text columns are saved as plain objects, because pandas 3 otherwise stores them with
+  pyarrow, which a grader's install doesn't have; the export refuses to finish if a table still needs pyarrow.
+- **`models/`**: the pass model and the room threshold, fitted on all 20 matches (copied by the export too).
+- **`scripts/check_quick_bundle.py`**: loads the full way and the quick way and compares every input and the space a
+  few movements create; all "same" on 2026-12-14.
+- **The dashboard in quick mode**: only the *Individual movements* tab; a note under the title saying what the quick
+  view is (and which pass model is in use); About items and Verify options it can't use are hidden; it opens on the
+  showcase list (`app/showcase.csv`) when there is one, otherwise on credited pulls with no Verify filter.
+- **Showcase plays saved ahead**: `scripts/export_showcase.py` (run at the end of `export_quick_bundle.py`) computes
+  each showcase play exactly as a click would and saves them in `quick_results/showcase_plays.json.gz` (about 0.1 MB
+  a play). The dashboard loads them at start ("Showcase plays saved ahead: n of N"), so they open in under a second
+  with nothing computed on the grader's machine. **Rerun `python scripts/export_showcase.py` after editing
+  `app/showcase.csv`**; plays missing from the file are computed in the background instead. A file from another
+  pipeline version is ignored.
+- **Preloading**: as soon as the server is up, a background thread loads the opening match's tracking, computes any
+  showcase play not saved ahead, then loads the other match's tracking (`READY`; `PRELOAD = 15`). Any other play then
+  opens in the few seconds its frames take to compute; one clicked before its match is loaded waits for that too.
+  Tracking builds are serialized by a lock so a click and the preloader never build the same match twice.
+
+**Updating it after a change to the model:** run the full project (`python scripts/run_all.py`, which ends with the
+export), or after a partial rerun `python scripts/export_quick_bundle.py`, then `python scripts/check_quick_bundle.py`,
+and commit `quick_results/` and `models/`. Test like a grader in a fresh copy:
+
+```
+robocopy . ..\cup-test /E /XD data figures .venv __pycache__ .git
+cd ..\cup-test
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python scripts/get_data.py --quick
+python scripts/run_all.py --quick
+```
+
+Run the export in your own environment (the one that made the results), not in a test environment: a `(.venv)` left
+active from `cup-test` can't read the full run's files.
+
+**Showcase list** (`app/showcase.csv`): `match_id, player, clock, frame_start, note`; player and clock as the list shows
+them (clock = the movement's start, matched within 3 s; `frame_start` optional and exact). Rows that match no movement
+are printed at start-up. Only the two quick matches can be shown in quick mode.
 
 ### How the dashboard stays fast
 
@@ -767,9 +830,99 @@ and says how many others the movement pulled. Two after-reveal questions are rew
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
 
+**Gross and net space; new "This play" panel (2026-12-15).** Ben asked for the actual (signed) value instead of
+max(net, 0), a column for both gross and net, the opened/covered split in the panel, and a cleaner right column.
+- `score_run` (core.py and 01_pipeline.ipynb) now also returns `created_gross` (space the pull opened, positive part of
+  the counterfactual difference) and `created_lost` (ground the pulled defenders now cover); gross − lost = `created`.
+- `scripts/add_gross_space.py [--quick]` fills both for existing results without a rescore: it scores each credited
+  movement again (about 25 ms each) and checks it reproduces the stored net; writes `data/outputs/space_gross.csv`,
+  merged by `loader.merge_gross` (uncredited movements get 0) and copied into `quick_results/` by the export.
+- The movement list shows **Gross** and **Net** (whole pitch, signed) instead of the opponent's-half headline; header
+  tooltips explain them. The README's figures still use `created_opp_half` (positive net in the opponent's half).
+- "This play" is now a two-column table (space opened, space covered, net, usable, peak, prime window, vacated spot,
+  ball played) with a red note when the net is negative, and a bulleted checks list. It's written straight into the
+  page (`html.Div` + `summary-sink` store, like the legend): dcc.Markdown's HTML parser drops parts of tables. Team-play
+  and free-moment summaries, still Markdown, go through `mdLite` in space.js.
+- Left and right columns widened (410 px and 350 px) so the seven list columns fit.
+- METHODS §5 gives G and L; the About item *Space created* explains gross, covered and net.
+Rerun `scripts/add_gross_space.py` then `scripts/export_quick_bundle.py` (which re-saves the showcase plays with the new
+panel).
+
+**Net space shown and explained (2026-12-14).** Ben asked why a play (Bérenguer, 1925299, 52:48) showed −0.134
+xT·m². `created` is the net over the whole pitch (actual minus counterfactual pitch control, value-weighted, at the
+movement's end); the headline `created_opp_half` = max(created, 0) × the share in the opponent's half, so it never goes
+below 0. The play panel now leads with the headline ("Space created: x in the opponent's half") and adds "Net over the
+whole pitch: y", with an explanation when y is negative (the pulled defender ends up covering more dangerous ground
+than the spot he left, usually pulled toward his own goal). The *Space created* About item explains the same. The
+saved showcase plays carry the panel text, so rerun `python scripts/export_showcase.py`.
+
+**Showcase plays saved ahead (2026-12-14).** Ben's grader run: about 6 min from the start to the page (install and
+download included) and 5+ min before the first showcase play opened, because the preloader computed the plays on the
+grader's machine after loading both matches. Now `scripts/export_showcase.py` (run by `export_quick_bundle.py`)
+computes them in Ben's environment and saves them to `quick_results/showcase_plays.json.gz`; the dashboard loads them
+at start and the preloader only does what's missing, opening match first. Test on a fresh start: showcase plays
+opened in 0.4–0.6 s; 4 plays saved in 0.5 MB.
+
+**Preloading and docs for the grader path (2026-12-14).** The dashboard now preloads in the background: every
+loaded match's tracking first (so any play a grader picks opens in seconds), then the showcase plays (open in about a
+second). New section *The quick view (what a grader runs)* under *Running it* covers the whole path, how to update
+it and how to test it; *Setup* updated for the pinned versions and `get_data.py --quick`; `quick_results/README.md`
+added. Test (shortened tracking): tracking for both matches ready in 3 s, 4 showcase plays in 40 s, a preloaded
+play opened in 0.2–1.1 s.
+
+**Quick bundle without pyarrow (2026-12-14).** Ben's grader test failed loading `quick_results/runs.pkl`: pandas 3
+stores text with pyarrow when it's installed (it is in Ben's environment), and the pickle then needs pyarrow, which a
+grader's install doesn't have. `export_quick_bundle.py` now saves text columns, column names and the index as plain
+objects, and stops with a message if a saved table still mentions pyarrow. Tested: exported with pyarrow installed,
+loaded and checked (all same) without it.
+
+**Legend fix and quick-view check (2026-12-14).** The legend under the pitch is now written straight into the page by
+`space.legend` (an `html.Div` plus a `legend-sink` store) instead of through `dcc.Markdown`, whose HTML parser in
+current dash versions dropped the swatches' SVG (blank 300x150 boxes, text scattered). New
+`scripts/check_quick_bundle.py` loads the full way and the quick way in separate processes and compares every input
+the dashboard draws from (versions, pass model, room threshold, movements and their totals, value surface,
+expected-position predictions) and the space a few movements create, recomputed from tracking.
+
+**Quick view from saved results (2026-12-14).** The quick view no longer scores anything. A full run ends with
+`scripts/export_quick_bundle.py`, which saves the full run's results for the two quick matches into `quick_results/`
+(kept in the repository): `runs.pkl`, `passes.csv`, `usable_space.csv` and `validation_runs.pkl` (filtered to the two
+matches), `value_surface.pkl` (from all 20 matches' events), `expected_positions.pkl` (the 20-match model cut down to
+the league-wide sums plus the two matches' own part, so leave-one-out still works) and `manifest.json`; it also copies
+the pass model and room threshold to `models/`. No tracking is saved: that still comes from `get_data.py --quick`.
+`loader.init` in quick mode reads `quick_results/` when it exists (`core.QUICK_BUNDLE`), and `run_all.py --quick` then
+skips the pipeline and opens the dashboard. `run_all.py --quick --rescore` scores the two matches locally as before
+(sets `SPACECREATION_QUICK_LOCAL=1`). The dashboard's note says which. Without a showcase list, quick mode opens with no
+Verify filter (credited pulls). The pickles need pandas 3, numpy 2 and scikit-learn 1.7.2, so the requirements now ask
+for Python 3.11+ and pandas 3.x. Tested in a fresh venv: no scoring, dashboard up in 7 s, a play in about 2 s (on
+shortened test tracking).
+
+**Requirements moved to Ben's versions (2026-12-14).** `requirements.txt` and `pyproject.toml` now ask for numpy
+2.x and scikit-learn 1.7.2 exactly (pandas 2–3, Python 3.10–3.13), the versions Ben's environment fits the models
+with (numpy 2.3.3, scikit-learn 1.7.2, pandas 3.0.1). With the old pins (numpy below 2, scikit-learn below 1.6) a
+grader's install couldn't read `models/pass_model.pkl`. Tested in a fresh Python 3.12 venv: install 32 s, quick
+pipeline and tests pass, a scikit-learn 1.7.2 pickle in `models/` loads and the dashboard's note says so.
+
+**Quick run for graders (2026-12-14).** `python scripts/run_all.py --quick` is what a grader sees, so:
+- Dashboard in quick mode shows only the *Individual movements* tab (Team plays and Blind review stay in the full
+  run), hides the About items and Verify options it can't use, and shows a note under the title saying what the quick
+  run leaves out (expected positions learned from the other match only; which pass model is in use).
+- Showcase plays: `app/showcase.csv` (match_id, player, clock as listed, optional frame_start, note). Quick mode
+  opens on that list ("Showcase plays" in the Verify box, in the file's order, in the first play's match). Rows that
+  match no movement are printed at start-up. Seeded with the flagged examples from the two quick matches.
+- Fitted models in the repository: `models/pass_model.pkl` and `models/room_threshold.json`, copied there by a full
+  `run_all.py`; the loader falls back to them when `data/outputs` has none. A pickle saved with different
+  numpy/scikit-learn versions can't be read: the dashboard then uses the stand-in and says so.
+- `run_all.py --quick` no longer runs notebook 04 (the dashboard doesn't need it).
+- `get_data.py --quick`: clones without the large files and pulls only the two quick matches' tracking (about 190 MB
+  instead of about 3 GB with `--pose`).
+
+**Results page (2026-12-14).** New `docs/RESULTS.md` holds the full "Does it hold up?" bullets and the "What it
+finds" findings (from the earlier README); the README keeps a short summary that links to it.
+
 **README figures (2026-12-14).** The README's figures are now `docs/img/space_map_players.png` (player maps, notebook
 04 section 7b) and `docs/img/dashboard.gif` (a hand-recorded 6 s playback of a movement in the dashboard, resized to
-1400 px, about 5.5 MB). `space_map.png` (teams) is still written but no longer in the README; `docs/img/README.md`
+1400 px, about 5.5 MB). `space_map.png` (teams) and `dashboard.png` (a screenshot of the whole dashboard) are kept
+for reference but not in the README; `docs/img/README.md`
 lists them.
 
 **Player maps (2026-12-14).** New `figures.player_maps(core, runs, path, top=12, min_minutes=90, players=None)`:

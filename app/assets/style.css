@@ -26,7 +26,7 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Bar
 .match-select { width: 340px; font-size: 15px; }
 
 /* Three columns: plays | pitch | reading of the play */
-.body { flex: 1; display: grid; grid-template-columns: 340px minmax(0, 1fr) 330px; gap: 22px; padding: 18px 24px 24px; }
+.body { flex: 1; display: grid; grid-template-columns: 410px minmax(0, 1fr) 350px; gap: 22px; padding: 18px 24px 24px; }
 .rail, .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .rail h2, .side h2 { margin: 6px 0 0; font-family: "Barlow Semi Condensed", sans-serif; font-size: 18px; font-weight: 600; }
 .side h2:first-child, .rail h2:first-child { margin-top: 0; }
@@ -280,3 +280,24 @@ button.primary { background: var(--teal-ink); border-color: var(--teal-ink); col
 #verdict-tip { position: absolute; z-index: 1000; max-width: 320px; background: #fff; color: #1f2a24;
   border: 1px solid #cfd8d2; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
   padding: 8px 10px; font-size: 12.5px; line-height: 1.4; text-align: left; white-space: normal; }
+
+/* quick mode: what the quick run leaves out, under the title bar */
+.quick-note { margin: 10px 18px 0; padding: 8px 14px; background: #f4f7f5; border: 1px solid #dfe5e1;
+              border-left: 3px solid #1f7a6a; border-radius: 4px; font-size: 13px; line-height: 1.45; color: #3d4a44; }
+.quick-note p { margin: 0; }
+
+/* "This play": who/what, then a two-column table of the play's numbers */
+.summary .ps-who { font-size: 15px; margin-bottom: 1px; }
+.summary .ps-what { color: #5b6661; margin-bottom: 8px; }
+.summary table.ps { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.summary table.ps th { width: 34%; text-align: left; font-weight: 500; color: #5b6661; vertical-align: top;
+                       padding: 4px 10px 4px 0; white-space: nowrap; }
+.summary table.ps td { padding: 4px 0; vertical-align: top; font-variant-numeric: tabular-nums; }
+.summary table.ps tr + tr th, .summary table.ps tr + tr td { border-top: 1px solid #e6ebe8; }
+.summary table.ps .muted { color: #6f7a75; font-size: 12.5px; }
+.summary table.ps b.neg { color: #b8433d; }
+.summary .ps-note { margin: 8px 0 0; padding: 6px 10px; background: #fbf3f2; border-left: 3px solid #d9928d;
+                    font-size: 12.5px; line-height: 1.45; color: #5b4644; border-radius: 3px; }
+.summary .ps-h { margin: 12px 0 4px; font-weight: 600; font-size: 13.5px; }
+.summary ul.ps-checks { margin: 0; padding-left: 16px; font-size: 13px; line-height: 1.45; }
+.summary ul.ps-checks li { margin-bottom: 3px; }

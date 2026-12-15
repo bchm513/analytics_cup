@@ -1,0 +1,11 @@
+# Showcase plays: the list the dashboard opens on in quick mode (the two pose matches), in this order.
+# player and clock as shown in the dashboard's list (clock = the movement's start, mm:ss; matched within 3 s);
+# frame_start is optional and exact. Lines starting with # are ignored.
+match_id,player,clock,frame_start,note
+1925299,K. Jelacic,14:57,,final review R56 (carry): great example
+1996435,Léo Sena,62:04,,final review R133 (carry): great example
+1996435,J. Yull,80:23,,review set 7 R14 (carry; v10): great example
+1925299,N. Acosta,90:10,,review set 8 R09 (off-ball; v10): great example
+1925299,A. Burke-Gilroy,49:34,,review set 8 R10 (carry; v10): great example
+1925299,A. Faisal,20:07,,manual find
+1925299,F. Bérenguer,52:48,,manual find
