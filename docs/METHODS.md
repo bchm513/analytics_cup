@@ -132,8 +132,9 @@ $$
 L = \sum_{p} \big[PC_{\text{cf}} - PC\big]^+ V U \,\Delta A
 $$
 
-The dashboard lists $G$ (*gross*) and $\Delta S(t_1)$ (*net*). The net is negative when $L > G$: typically a defender
-pulled back toward his own goal ends up covering more valuable ground than the spot he left. The README's figures use
+The dashboard lists $G$ (*gross*) and $\Delta S(t_1)$ (*net*). The net is negative when $L > G$, which is a statement about
+**xThreat value, not area**: a defender pulled back toward his own goal can open more square meters than he covers and
+still produce a negative net, because the ground he covers near goal has a much higher $V(p)$ than the ground he left. The README's figures use
 $S_{\text{opp}}$, which counts only a positive net.
 
 **This counterfactual is the model's main difference from Fernández & Bornn.** They measure the space a player gains

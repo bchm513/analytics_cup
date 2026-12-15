@@ -38,7 +38,7 @@ model and the space-created measure into a reusable Python module is the natural
 
 ## Run it yourself
 
-Python 3.10–3.12, in a fresh virtual environment:
+Python 3.11–3.13 and git with [Git LFS](https://git-lfs.com), in a fresh virtual environment:
 
 ```
 git clone <this repository> analytics-cup-football
@@ -46,18 +46,19 @@ cd analytics-cup-football
 python -m venv .venv
 .venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-python scripts/get_data.py --pose  # SkillCorner data (needs git with Git LFS)
 ```
 
-Then either a quick look (the two pose matches, about 15 minutes, opens the dashboard):
+**Quick view** (about 5 minutes, mostly the install): downloads two matches and opens the dashboard on a set of showcase plays, using the full run's saved results, so nothing is computed:
 
 ```
+python scripts/get_data.py --quick
 python scripts/run_all.py --quick
 ```
 
-or the full project (all 20 matches; the first run takes several hours, then everything is cached):
+**Full project** (all 20 matches; the first run takes several hours, then everything is cached):
 
 ```
+python scripts/get_data.py --pose
 python scripts/run_all.py
 ```
 

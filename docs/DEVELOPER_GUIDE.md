@@ -830,6 +830,10 @@ and says how many others the movement pulled. Two after-reveal questions are rew
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
 
+**Negative net worded by xThreat (2026-12-15).** The panel's note, the list's Net tooltip, the About item and
+METHODS §5 now say the net is negative **by xThreat value**: the ground covered is worth more xThreat than the ground
+opened, even when the pull opened more square meters.
+
 **Gross and net space; new "This play" panel (2026-12-15).** Ben asked for the actual (signed) value instead of
 max(net, 0), a column for both gross and net, the opened/covered split in the panel, and a cleaner right column.
 - `score_run` (core.py and 01_pipeline.ipynb) now also returns `created_gross` (space the pull opened, positive part of
