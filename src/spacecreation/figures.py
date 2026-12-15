@@ -3,11 +3,14 @@
 space_maps: where each team opens space in the opponent's half (or where each defense concedes it), drawn on
 half-pitches. A large league map shows where space opens overall; one small map per team shows where that team's space
 opens compared with the league (more in orange, less in purple), with its volume against the league average.
+player_maps: the same for individual players (the README figure): the league map, then one map per player for the
+players who draw the most space per 30 minutes with the ball, each compared with the league.
 
     from spacecreation import loader, figures
     core = loader.init(ROOT)
     figures.space_maps(core, path="figures/zones/space_map_teams.png")                  # attacking teams
     figures.space_maps(core, mode="concede", path="figures/zones/space_map_defenses.png")
+    figures.player_maps(core, path="figures/zones/space_map_players.png", top=12, min_minutes=90)
 """
 from __future__ import annotations
 
@@ -112,7 +115,20 @@ def space_maps(core, runs=None, mode: str = "create", path: str | Path | None = 
         return _space_maps(core, runs, mode, path, per_min, min_minutes, title, subtitle, credit, dpi)
 
 
-def _space_maps(core, runs, mode, path, per_min, min_minutes, title, subtitle, credit, dpi):
+def player_maps(core, runs=None, path: str | Path | None = None, top: int = 12, min_minutes: float = 90.0,
+                players=None, per_min: float = 30.0, title: str | None = None, subtitle: str | None = None,
+                credit: str = "Analytics Cup 2.0 · SkillCorner A-League 2024/25 tracking", dpi: int = 200):
+    """Draw the league map and one map per player: the `top` players by space drawn per 30 minutes with the ball,
+    among players with at least `min_minutes` with the ball (or the player ids in `players`, in that order). Volume
+    is against the average player. Returns (fig, table of per-player numbers, every eligible player)."""
+    with plt.rc_context({"font.family": "sans-serif",
+                         "font.sans-serif": ["Inter", "Arial", "Helvetica", "Liberation Sans", "DejaVu Sans"]}):
+        return _space_maps(core, runs, "create", path, per_min, min_minutes, title, subtitle, credit, dpi,
+                           by="player", top=top, players=players)
+
+
+def _space_maps(core, runs, mode, path, per_min, min_minutes, title, subtitle, credit, dpi, by="team", top=None,
+                players=None):
     import pandas as pd
     from . import loader
 
@@ -136,22 +152,45 @@ def _space_maps(core, runs, mode, path, per_min, min_minutes, title, subtitle, c
     names = core.team_names
 
     league_img, xs, ys = _grid(core, np.stack(R.defence_map.values) if len(R) else [])
-    league_rate = league_img / minutes.sum() * per_min
+    league_rate = league_img / minutes.sum() * per_min        # per team: the big map is always the league's
     L = _smooth(league_rate)
     L_share = _smooth(league_img / max(league_img.sum(), 1e-12))
-    league_total = league_rate.sum()
+    if by == "player":
+        M = core.mins
+        key = R.player_id
+        minutes = M.minutes_tip.astype(float)
+        # every player's minutes with the ball, so the average player is the right yardstick (not just the ones who
+        # created space)
+        league_total = league_img.sum() / max(minutes.sum(), 1e-12) * per_min
+    else:
+        league_total = league_rate.sum()
 
     teams = []
     for t, g in R.groupby(key):
-        if t is None or pd.isna(t) or minutes.get(t, 0) <= min_minutes:
+        if t is None or pd.isna(t) or (minutes.get(t, 0) <= min_minutes and not (players is not None and t in players)):
             continue
         img, _, _ = _grid(core, np.stack(g.defence_map.values))
         rate = img / minutes[t] * per_min
         share = _smooth(img / max(img.sum(), 1e-12))
         lanes = _lane_shares(core, g)
-        teams.append(dict(team_id=t, team=names.get(t, str(t)), volume=rate.sum() / league_total, diff=share - L_share,
-                          n=len(g), matches=int(g.match_id.nunique()), minutes=float(minutes[t]), **{f"share_{k}": v for k, v in lanes.items()}))
+        d = dict(team_id=t, team=names.get(t, str(t)), volume=rate.sum() / league_total, diff=share - L_share,
+                 n=len(g), matches=int(g.match_id.nunique()), minutes=float(minutes[t]),
+                 **{f"share_{k}": v for k, v in lanes.items()})
+        if by == "player":
+            d.update(player_id=t, player=str(M["name"].get(t, t)), team=str(M["team"].get(t, "")),
+                     position=str(M["role"].get(t, "")), team_id=M["team_id"].get(t),
+                     pulls=int(g.n_dragged.fillna(0).gt(0).sum()) if "n_dragged" in g else len(g),
+                     per30=float(rate.sum()))
+            del d["team_id"]
+        teams.append(d)
     teams.sort(key=lambda d: -d["volume"])
+    every = teams
+    if players is not None:
+        order = {p: i for i, p in enumerate(players)}
+        teams = sorted([d for d in teams if d.get("player_id", d.get("team_id")) in order],
+                       key=lambda d: order[d.get("player_id", d.get("team_id"))])
+    elif top:
+        teams = teams[:top]
     league_lanes = _lane_shares(core, R)
 
     # ---- layout: league map on the left, small multiples on the right
@@ -207,10 +246,16 @@ def _space_maps(core, runs, mode, path, per_min, min_minutes, title, subtitle, c
         _zone_guides(ax)
         # the team's biggest lean against the league, by lane
         lean = max(LANE_NAMES, key=lambda z: d[f"share_{z}"] - league_lanes[z])
-        ax.set_title(d["team"], loc="left", fontsize=11, fontweight="bold", color=INK, pad=27)
         games = f"{d['matches']} match{'es' if d['matches'] != 1 else ''}"
+        if by == "player":
+            ax.set_title(d["player"], loc="left", fontsize=11, fontweight="bold", color=INK, pad=27)
+            lines = ((f"{d['team']}  ·  {d['position']}  ·  {games}", 14),
+                     (f"{d['volume']:.1f}× average player  ·  leans {lean}", 3))
+        else:
+            ax.set_title(d["team"], loc="left", fontsize=11, fontweight="bold", color=INK, pad=27)
+            lines = ((f"{d['volume']:.1f}× league volume  ·  {games}", 14), (f"leans {lean}", 3))
         # offsets in points, so the two caption lines keep their spacing whatever size the maps are drawn at
-        for txt, up in ((f"{d['volume']:.1f}× league volume  ·  {games}", 14), (f"leans {lean}", 3)):
+        for txt, up in lines:
             fit.append((ax.annotate(txt, xy=(0, 1), xycoords="axes fraction", xytext=(0, up),
                                     textcoords="offset points", fontsize=8, color=MUTED, va="bottom",
                                     annotation_clip=False), ax))
@@ -221,19 +266,31 @@ def _space_maps(core, runs, mode, path, per_min, min_minutes, title, subtitle, c
         cb2.outline.set_visible(False)
         cb2.set_ticks([-lim, 0, lim], labels=["less than the league", "league", "more than the league"])
         cb2.ax.tick_params(labelsize=8, colors=MUTED, length=0)
-        cax2.set_title("Team maps: where each team's space opens, compared with the league", fontsize=9,
-                       color=MUTED, pad=6)
+        whose = "Player maps: where each player's" if by == "player" else "Team maps: where each team's"
+        cax2.set_title(f"{whose} space opens, compared with the league", fontsize=9, color=MUTED, pad=6)
 
-    who = "defenses concede" if mode == "concede" else "teams pull defenses open"
+    if by == "player":
+        who = "players pull defenses open"
+        order_note = (f"The {len(teams)} players who draw the most space per {per_min:.0f} min with the ball "
+                      f"(at least {min_minutes:.0f} min)." if players is None else "")
+    else:
+        who = "defenses concede" if mode == "concede" else "teams pull defenses open"
+        order_note = "Teams ordered by volume."
     fig.text(0.025, 0.955, title or f"Where A-League {who}", fontsize=22, fontweight="bold", color=INK, va="top")
-    fig.text(0.025, 0.905, subtitle or (
-        f"Value-weighted space {verb}d in the opponent's half by attacking movements, "
-        f"{R.match_id.nunique()} matches. Attack goes up; dashed lines mark the lanes and the final third. "
-        f"Teams ordered by volume."), fontsize=11, color=MUTED, va="top")
+    if by == "player":     # one line: a second would run into the panel titles
+        sub = subtitle or (f"Value-weighted space created in the opponent's half, {R.match_id.nunique()} matches. "
+                           f"{order_note} Attack goes up.")
+    else:
+        sub = subtitle or (f"Value-weighted space {verb}d in the opponent's half by attacking movements, "
+                           f"{R.match_id.nunique()} matches. Attack goes up; dashed lines mark the lanes and the final "
+                           f"third. {order_note}")
+    fig.text(0.025, 0.905, sub, fontsize=11, color=MUTED, va="top")
     fig.text(0.025, 0.02, credit, fontsize=8, color=MUTED)
     _fit_texts(fig, fit)
     if path:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(path, dpi=dpi, facecolor=SURFACE)
     table = pd.DataFrame([{k: v for k, v in d.items() if k != "diff"} for d in teams])
+    if by == "player":
+        return fig, table, pd.DataFrame([{k: v for k, v in d.items() if k != "diff"} for d in every])
     return fig, table

@@ -248,7 +248,8 @@ pitch when space opens on both sides, so center is the most common lane.
 | 4 | Defenses: defenders pulled per 30 min of opponent possession, share of pulls covered by a teammate, space conceded (from the old defending notebook; `data/outputs/zones/defenses_pulled_covered.csv`) |
 | 5 | Players: top 10 for wide, half-spaces, center, penalty box, final third or box (per 30 min; at least 90 min with the ball, 20 in quick mode) |
 | 6 | Which movement types open space in which lane, and how much of it reaches the box |
-| 7 | Space maps: the README figure (`docs/img/space_map.png`) and the defenses' version, see *Space maps* below |
+| 7 | Space maps by team (`docs/img/space_map.png`, kept for reference) and the defenses' version, see *Space maps* below |
+| 7b | Player maps: the README figure (`docs/img/space_map_players.png`), `figures.player_maps` |
 | 8 | `data/outputs/zones/summary.md`, CSVs, heatmaps in `figures/zones/` |
 
 **`extras/` (on record, not run by `run_all.py`)**
@@ -609,7 +610,7 @@ half the frames. In blind review the note stays hidden until you reveal the mode
 the ball, from each movement's value-weighted map of opened space in the opponent's half) and one small map per team
 showing where its space opens compared with the league (orange more, purple less), with its volume against the league
 average. `04_where_space_opens.ipynb` section 7 draws it for attacking teams and for defenses (`figures/zones/space_map_*.png`)
-and, with all matches loaded, copies the team version to `docs/img/space_map.png` for the README. Set pieces are left
+and, with all matches loaded, copies the team version to `docs/img/space_map.png` (no longer in the README). Set pieces are left
 out; every team is shown, with its number of matches (most play about three of the 20).
 
 ## Timeline
@@ -765,6 +766,20 @@ the suggestion is the best runner into that space, and several runners can still
 and says how many others the movement pulled. Two after-reveal questions are reworded (same ids, so earlier answers
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
+
+**README figures (2026-12-14).** The README's figures are now `docs/img/space_map_players.png` (player maps, notebook
+04 section 7b) and `docs/img/dashboard.gif` (a hand-recorded 6 s playback of a movement in the dashboard, resized to
+1400 px, about 5.5 MB). `space_map.png` (teams) is still written but no longer in the README; `docs/img/README.md`
+lists them.
+
+**Player maps (2026-12-14).** New `figures.player_maps(core, runs, path, top=12, min_minutes=90, players=None)`:
+the team space map drawn per player, for the README's player-level figure. League map on the left; one map per player
+on the right for the `top` players by space created per 30 min with the ball (at least `min_minutes`), or the ids in
+`players` in that order. Each map is the player's space against the league (orange more, purple less); captions give
+team, listed position, matches, volume against the average player (league space per player-minute with the ball, all
+players counted) and the lane he leans toward. Returns (fig, table of drawn players, table of every eligible player).
+Notebook 04 section 7b draws it (`PLAYER_IDS`, `TOP_PLAYERS`), writes `outputs/zones/space_map_players.csv`, and with
+all matches loaded copies it to `docs/img/space_map_players.png`. `space_maps` (teams/defenses) is unchanged.
 
 **Final review (2026-12-14).** 310 cases on v_final, all answered yes/no, every credited defender shown; full write-up
 in `docs/FINAL_REVIEW.md`, README "By eye" bullet and METHODS §9 updated. Random draws (140 credited, 124 not):
