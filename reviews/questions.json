@@ -1,0 +1,58 @@
+[
+ {
+  "id": "run_real",
+  "stage": "revealed",
+  "applies": "all",
+  "compare": null,
+  "text": "Is this a real run or carry: does it stand out from his team's movement (not tracking back, not just moving with the play)?"
+ },
+ {
+  "id": "pull_real",
+  "stage": "revealed",
+  "applies": "credited",
+  "compare": null,
+  "text": "Was every marked defender really pulled out of position (not just holding his place or following his man as usual)?"
+ },
+ {
+  "id": "dragged_correct",
+  "stage": "revealed",
+  "applies": "credited",
+  "compare": null,
+  "text": "Was it this movement that pulled each of them (not another attacker or the player on the ball)?"
+ },
+ {
+  "id": "missed_defender",
+  "stage": "revealed",
+  "applies": "all",
+  "compare": null,
+  "text": "Did this movement pull a defender the model doesn't count?"
+ },
+ {
+  "id": "space_correct",
+  "stage": "revealed",
+  "applies": "credited",
+  "compare": null,
+  "text": "Is the marked space (the contours) where their pulls actually opened space?"
+ },
+ {
+  "id": "suggestion_sensible",
+  "stage": "revealed",
+  "applies": "credited",
+  "compare": null,
+  "text": "Is the suggested teammate (the star) a sensible runner into that space?"
+ },
+ {
+  "id": "contested_correct",
+  "stage": "revealed",
+  "applies": "credited",
+  "compare": null,
+  "text": "Is the open / contested call on the suggestion right?"
+ },
+ {
+  "id": "data_issue",
+  "stage": "revealed",
+  "applies": "all",
+  "compare": null,
+  "text": "Does the tracking or tagging look wrong (a missing, frozen or ghost player, a wrong possession)?"
+ }
+]

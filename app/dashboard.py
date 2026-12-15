@@ -266,9 +266,10 @@ def play_summary(c, trk, run, team, kind, a, peak, ov, vac, pinfo, timing):
            f"<div class='ps-what'>{_x(kind)} · {core.match_clock(trk, a)}</div>",
            "<table class='ps'>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"]
     if net < 0:
-        out.append("<p class='ps-note'>The net is negative: where the pulled defenders ended up covers more dangerous "
-                   "ground than the spots they left (usually pulled back toward their own goal), so the pull cost the "
-                   "attack more threat than it opened. The contours show the space it did open.</p>")
+        out.append("<p class='ps-note'>The net is negative <b>by xThreat value</b>: where the pulled defenders ended "
+                   "up covers ground with a higher xThreat than the spots they left (usually pulled back toward their "
+                   "own goal), so the pull cost the attack more <b>xThreat-weighted</b> space than it opened, even if "
+                   "it opened more square meters. The contours show the space it did open.</p>")
     checks = [l for l in verify_lines(run)[2:] if l]
     if checks:
         out.append("<div class='ps-h'>Checks against known examples</div><ul class='ps-checks'>"
@@ -1136,9 +1137,10 @@ same with them where they would have been. Each spot is weighted by how valuable
 SkillCorner's xThreat) and by whether a teammate can reach it. Unit: xT·m², square meters of space each counted by its
 xThreat: 0.5 xT·m² is like 50 m² opened in midfield (xT 0.01) or 5 m² near the edge of the box (xT 0.1). Three
 numbers, over the whole pitch: **Gross** (*space opened*), the space the pulls opened; *space covered*, the ground the
-pulled defenders now cover that they wouldn't have; and **Net**, opened minus covered. The net is **negative** when a
-defender is pulled toward his own goal (tracking a run into the box, say): where he ends up covers more valuable ground
-than the spot he left, so the pull costs the attack more threat than it opens. The contours show the space opened; the
+pulled defenders now cover that they wouldn't have; and **Net**, opened minus covered. The net is **negative by xThreat
+value** when a defender is pulled toward his own goal (tracking a run into the box, say): where he ends up covers ground
+with a higher xThreat than the spot he left, so the pull costs the attack more xThreat-weighted space than it opens,
+even when it opens more square meters. The contours show the space opened; the
 net says whether it outweighed what was covered. The README's figures use the positive part of the net in the
 opponent's half. *Usable space* keeps only the part a pass could realistically exploit (see *Comparing the
 options*); about half of the opened space is usable at the median."""),
@@ -1258,8 +1260,9 @@ app.layout = html.Div(className="shell", children=[
                                          {"if": {"column_id": "net"}, "width": "12%", "textAlign": "right"},
                                          {"if": {"column_id": "where"}, "width": "24%", "paddingLeft": "8px"}],
                                      tooltip_header={"gross": "Space the movement's pulls opened (xT·m²)",
-                                                     "net": "Opened minus what the pulled defenders now cover (xT·m²); "
-                                                            "negative when the pull cost the attack threat"},
+                                                     "net": "Opened minus what the pulled defenders now cover, both "
+                                                            "weighted by xThreat (xT·m²); negative when the ground "
+                                                            "covered is worth more xThreat than the ground opened"},
                                      tooltip_duration=None,
                                      style_as_list_view=True, style_data_conditional=[], **LIST_TABLE_STYLE)]),
             html.Div(id="team-wrap", children=[

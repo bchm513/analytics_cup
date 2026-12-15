@@ -1,0 +1,23 @@
+{
+ "pipeline_version": "v_final",
+ "matches": [
+  1925299,
+  1996435
+ ],
+ "movements": 8311,
+ "numpy": "2.3.3",
+ "pandas": "3.0.1",
+ "scikit_learn": "1.7.2",
+ "size_mb": {
+  "expected_positions.pkl": 15.2,
+  "manifest.json": 0.0,
+  "passes.csv": 0.3,
+  "README.md": 0.0,
+  "runs.pkl": 25.7,
+  "showcase_plays.json.gz": 1.1,
+  "space_gross.csv": 0.1,
+  "usable_space.csv": 0.0,
+  "validation_runs.pkl": 1.7,
+  "value_surface.pkl": 0.1
+ }
+}
