@@ -27,8 +27,7 @@ his team's block, weighted by how close the ball was to where it is now, for eac
 - **Agrees with SkillCorner.** SkillCorner's off-ball runs create space 1.8× as often as ordinary movement, and the pass model nearly matches SkillCorner's own estimate on unseen matches (AUC 0.87 against 0.90).
 - **By eye.** In 310 graded movements, credited pulls were real 79% of the time and by the right attacker 80%; the suggested teammate was sensible 99% of the time.
 
-All results are based off a blind review of 10% of the the total sample. See [docs/FINAL_REVIEW.md](docs/FINAL_REVIEW.md).
-For full results, including what the model finds about teams and movement types see here: [docs/RESULTS.md](docs/RESULTS.md). 
+The by-eye figures come from 310 movements graded in the dashboard, about 10% of the movements eligible for review; see [docs/FINAL_REVIEW.md](docs/FINAL_REVIEW.md). Full results: [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Open-source potential
 
@@ -48,7 +47,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-**Quick view** (about 5 minutes, mostly the install): downloads two matches and opens the dashboard on a set of showcase plays, using the full run's saved results, so nothing is computed:
+**Quick view** (about 8 minutes, nearly all of it the install): downloads two matches and opens the dashboard on showcase plays from the full run's saved results:
 
 ```
 python scripts/get_data.py --quick
@@ -62,13 +61,13 @@ python scripts/get_data.py --pose
 python scripts/run_all.py
 ```
 
-The code is also an installable package with a small API (`pip install -e .`, see `examples/quickstart.py`).
-`docs/DEVELOPER_GUIDE.md` covers every section, setting and option.
+`docs/DEVELOPER_GUIDE.md` covers every section, setting and option; `docs/METHODS.md` gives the model as equations.
 
 ## Data and license
 
 Only the SkillCorner dataset provided for the Analytics Cup is used (tracking, Dynamic Events, phases of play, body
-pose); it is downloaded by the script and not included here. Code under the MIT license (`LICENSE.md`).
+pose); it is downloaded by the script and not included here. `quick_results/` and `models/` hold the quick view's saved
+results, with no tracking. Code under the MIT license (`LICENSE.md`).
 
 References: Fernández & Bornn (2018), *Wide Open Spaces*; Mendes-Neves et al. (2025), *A Neighbor-based Approach to
 Pitch Ownership Models in Soccer*.
