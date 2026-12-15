@@ -178,7 +178,7 @@ calibrated to real completions (a logistic fit on the log-odds). Its inputs: pas
 the ball's path and the spot; defenders near the path, the spot and the ball; the passer's turn; whether the ball or the
 runner arrives first; pressure on the passer; forward and sideways distance; width; xThreat gain. Held out by match, it
 ranks real passes with AUC 0.867 (SkillCorner's own estimate: 0.896). What it leans on most (permutation importance,
-`scripts/feature_importance.py`): defenders near and in the pass's path, the forward distance, and the nearest
+`scripts/dev/feature_importance.py`): defenders near and in the pass's path, the forward distance, and the nearest
 defender to the spot.
 
 *Limitation.* SkillCorner's passing options are passes to where each teammate stands, so in training the receiver is

@@ -1,0 +1,13 @@
+# The quick view only: what `python scripts/get_data.py --quick` and `python scripts/run_all.py --quick` need
+# (the dashboard on quick_results/). Python 3.11 or newer, in a fresh virtual environment. For the full project
+# (notebooks, pose download, tests) use requirements.txt instead.
+#
+# numpy, pandas, scipy and scikit-learn are pinned to the versions the saved results were made with: the pickles in
+# quick_results/ and models/ only load reliably, and only give the same numbers, with those.
+numpy==2.3.3
+pandas==3.0.1
+scipy==1.16.2
+scikit-learn==1.7.2
+matplotlib>=3.8
+dash>=2.14,<4
+plotly>=5.18,<7

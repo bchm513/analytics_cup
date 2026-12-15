@@ -13,7 +13,7 @@ analytics-cup-football/
 │   ├── 01_pipeline.ipynb      definitions and scoring: everything the dashboard needs (run first)
 │   ├── 02_validation.ipynb    every check behind "Does it hold up?", the scorecard, the Verify filter's data
 │   ├── 03_skillcorner_runs.ipynb   SkillCorner's runs vs our space-creator movements
-│   ├── 04_where_space_opens.ipynb  zones (5 lanes × 3 depths), defenses, the space maps (README figure)
+│   ├── 04_where_space_opens.ipynb  zones (5 lanes × 3 depths), defenses, team and player space maps (README figure)
 │   └── extras/                earlier exploration, kept on record (not run by run_all.py)
 │       ├── exploration.ipynb  two lenses, pose, run xThreat, leaderboards, case studies (from the old analysis notebook)
 │       └── defending.ipynb    the full defender's-side notebook
@@ -21,41 +21,44 @@ analytics-cup-football/
 │   ├── core.py                analysis code, generated from 01_pipeline.ipynb (don't edit by hand)
 │   ├── loader.py              loads the notebook's cached outputs into core
 │   ├── review.py              the blind review tab: review sets, answers, tallies
-│   ├── figures.py             the README's space-map figure
+│   ├── figures.py             the space maps: teams, defenses and players (the README figure)
 │   └── api.py                 small public API: load, movements, top_space_creators, score_movement
 ├── app/
 │   ├── dashboard.py           the interactive dashboard (Dash + Plotly)
+│   ├── showcase.csv           the showcase plays the quick view opens on
 │   └── assets/                drawing and playback in the browser (space.js) and styling (style.css)
 ├── scripts/
-│   ├── get_data.py            downloads the competition data (SkillCorner open data, optional pose)
-│   ├── run_all.py             runs everything in order (--quick: the two pose matches in ~15 min)
+│   ├── get_data.py            downloads the competition data (--quick: two matches; --pose: all plus pose)
+│   ├── run_all.py             runs everything in order (--quick: opens the dashboard on quick_results/)
 │   ├── extract_core.py        regenerates src/spacecreation/core.py from the notebook
-│   ├── count_examples.py      counts movements and team plays, and sizes the final blind review
 │   ├── fit_pass_model.py      fits the pass-success model (data/outputs/pass_model.pkl) and its report
 │   ├── fit_room_threshold.py  fits ROOM_MIN_M2, the free room a suggestion needs (data/outputs/room_threshold.json)
-│   ├── show_aerial.py         lists set-piece restarts where the ball flew over players (the aerial fix)
 │   ├── score_usable.py        usable space per credited movement (data/outputs/usable_space.csv)
-│   ├── check_pass_lane.py     does the pass model see defenders between passer and receiver?
-│   ├── count_keeper_kicks.py  how many movements long keeper kicks from open play would leave out
-│   ├── check_other_pulls.py   would the pulled-by-another-teammate rule take the right credits away?
-│   ├── check_short_small.py   how much of the review pool is too short to judge or opens too little space?
-│   ├── check_pull_and_run.py  where would a minimum pull, or a stricter run test, separate review answers?
-│   ├── compare_versions.py    did a rescore change any movement, credit or space number? (two versions)
-│   ├── feature_importance.py  which inputs the two pass models lean on (permutation importance, held out)
-│   └── tidy_in_place.py       moves anything outside the clean project into _archive/ (dry run first)
+│   ├── add_gross_space.py     gross and lost space per credited movement (data/outputs/space_gross.csv)
+│   ├── export_quick_bundle.py saves the full run's results for the two quick matches into quick_results/
+│   ├── export_showcase.py     works out the showcase plays ahead (quick_results/showcase_plays.json.gz)
+│   ├── check_quick_bundle.py  checks the quick view gives the same results as the full run
+│   └── dev/                   one-off checks used while tuning (see scripts/dev/README.md): counts, version
+│                              comparisons, feature importance, rule checks, tidy_in_place.py
 ├── data/
 │   ├── opendata/              SkillCorner open-data repo (cloned; not committed)
 │   ├── cache/                 parsed tracking, expected-position baseline, pose (not committed)
 │   └── outputs/               per-match results, runs_enriched.pkl, passes.csv, tables (not committed)
+├── quick_results/             the full run's results for the two quick matches (committed; no tracking)
+├── models/                    the fitted pass model and room threshold (committed)
 ├── figures/                   generated figures (case studies, review, validation, run comparison; not committed)
 ├── docs/
 │   ├── DEVELOPER_GUIDE.md     this file
-│   └── img/                   the two README figures
+│   ├── METHODS.md             the model as equations
+│   ├── RESULTS.md             the full results behind the README's summary
+│   ├── FINAL_REVIEW.md        the final review by eye (310 cases)
+│   └── img/                   the README figures (see img/README.md)
 ├── examples/quickstart.py     using the API: top creators, rescoring a movement
 ├── tests/                     unit tests (pytest) and a smoke test on saved results
 ├── pyproject.toml             installable package (pip install -e .)
 ├── README.md                  the submission write-up
 ├── requirements.txt
+├── requirements-quick.txt   # the quick view's packages only
 └── LICENSE.md
 ```
 
@@ -92,39 +95,34 @@ pose files `extras/exploration.ipynb` falls back to the 12-second sample.
 
 ### 2. Environment
 
-Use the Anaconda environment (Anaconda Prompt, or select the `anaconda3` interpreter in VS Code). Anaconda already has
-numpy, pandas, scipy, scikit-learn, matplotlib and Jupyter, so install **only** what's missing, by name:
+Python 3.11 or newer, in a fresh virtual environment:
 
 ```
-pip install dash plotly huggingface_hub
+python -m venv .venv
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-> **Don't run `pip install -r requirements.txt` in Anaconda, and never upgrade numpy, scipy, scikit-learn or
-> matplotlib with pip there.** Pip replaces Anaconda's builds; a numpy 2.x upgrade breaks scipy and scikit-learn
-> ("A module that was compiled using NumPy 1.x cannot be run in NumPy 2.x"). `requirements.txt` is only for a fresh
-> virtual environment (below).
+The versions are pinned to the ones the results were made with (numpy 2.3.3, pandas 3.0.1, scipy 1.16.2,
+scikit-learn 1.7.2): the saved models and quick results (`models/`, `quick_results/`) only load reliably, and only give
+the same numbers, with those. In Anaconda, make a new environment (`conda create -n cup python=3.12`, then the `pip`
+line) rather than installing into `base`: pip replacing Anaconda's own numpy or scipy breaks the packages built against
+them.
 
-**Before any `pip install`:** close everything that runs Python (the dashboard, VS Code, Jupyter, other Anaconda
-Prompts). Windows locks files that are in use, and an install that fails halfway (`WinError 32 ... being used by
-another process`) can leave packages half-replaced.
+`requirements-quick.txt` holds only what the quick view needs (the same pinned numpy, pandas, scipy and scikit-learn,
+plus matplotlib, dash and plotly). It installs about half as many files as `requirements.txt`, which matters most on
+Windows, where the install is most of the quick view's time. The notebooks, tests, pose and data tools need the full
+`requirements.txt`; `run_all.py --quick` never imports them.
+
+**Before any `pip install` on Windows:** close everything that runs Python (the dashboard, VS Code, Jupyter). Windows
+locks files that are in use, and an install that fails halfway (`WinError 32 ... being used by another process`) can
+leave packages half-replaced.
 
 **Check the environment** (should print `ok` and the numpy version):
 
 ```
 python -c "import numpy, scipy, sklearn, matplotlib, dash; print('ok', numpy.__version__)"
 ```
-
-**Fresh virtual environment instead of Anaconda** (e.g. a clean test before submission):
-
-```
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-The versions there are pinned to the ones the results were made with (Python 3.11+, numpy 2.3.3, pandas 3.0.1, scipy
-1.16.2, scikit-learn 1.7.2): the saved models and quick results only load reliably, and only give the same numbers,
-with those. Ben's own environment has these versions; the Anaconda advice above dates from before the move to numpy 2.
 
 ---
 
@@ -363,12 +361,12 @@ A grader clones the repository and runs, from its folder:
 ```
 python -m venv .venv
 .venv\Scripts\activate                 # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-quick.txt   # the quick view's packages only
 python scripts/get_data.py --quick      # the two quick matches' tracking, ~190 MB
 python scripts/run_all.py --quick       # opens the dashboard
 ```
 
-Measured on Ben's laptop (2026-12-14): the download is under a minute (clone 181 MB at 16 MB/s plus 186 MB of
+Measured on the author's laptop (2026-12-14): the download is under a minute (clone 181 MB at 16 MB/s plus 186 MB of
 tracking), the dashboard is up a few seconds after `run_all`, and nothing is scored. What makes that work:
 
 - **`quick_results/`** (in the repository, ~43 MB): the full run's results for matches 1925299 and 1996435, written by
@@ -403,7 +401,7 @@ robocopy . ..\cup-test /E /XD data figures .venv __pycache__ .git
 cd ..\cup-test
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-quick.txt
 python scripts/get_data.py --quick
 python scripts/run_all.py --quick
 ```
@@ -508,7 +506,7 @@ matches.
 | `UnicodeDecodeError ... 'charmap'` | Run with Anaconda's Python, or `python -X utf8 ...` |
 | `WinError 32 ... being used by another process` during `pip install` | Close everything running Python, then retry. Run the environment check above: the failed install may have half-replaced a package |
 | `compiled using NumPy 1.x cannot be run in NumPy 2.x` / `numpy.core.multiarray failed to import` | Pip upgraded numpy in Anaconda. Close all Python programs, then `pip uninstall -y numpy` and `conda install --force-reinstall numpy matplotlib`. If conda fails: `pip install "numpy<2" --force-reinstall --no-deps` |
-| `ModuleNotFoundError` (dash, plotly) | `pip install dash plotly` in the environment you run with (nothing else) |
+| `ModuleNotFoundError` (dash, plotly, ...) | `pip install -r requirements.txt` in the environment you run with |
 | Dashboard list is empty | Pick a match that was scored; untick "Pulled a defender"; read the count line under the list |
 | `WARNING: core.py says PIPELINE_VERSION = ...` | `core.py` is older than your results: `python scripts\extract_core.py`, then restart the notebook kernel or dashboard. Rerun anything that ran in the meantime (caches are named by version, so stale settings reuse the wrong cache) |
 | Dashboard shows old behavior | `python scripts\extract_core.py`, restart, hard-refresh the browser (Ctrl+F5) |
@@ -692,7 +690,7 @@ only: no rescore. (The *window ends* tick was removed.)
 ## Plays worth showing
 
 - Brisbane FC team play at P2 61:45 (5 movements, space 0.044, right half-space · box): a clean example of pulled
-  defenders opening space in the box. Flagged by Ben as a showcase candidate.
+  defenders opening space in the box. Flagged as a showcase candidate.
 
 ## Known limitations
 
@@ -735,7 +733,7 @@ only: no rescore. (The *window ends* tick was removed.)
 play (review set 4: R08/R10/R11, R26/R27). With *fresh only*, moments used in earlier sets are skipped too.
 
 **Sizing the final review.** On v9 the pool is 3,950 reviewable movements and 3,772 reviewable team plays (7,722):
-5% is 386 cases (±3 points on a yes-rate near 90%), 10% is 772 (±2). `python scripts/count_examples.py` counts every scored movement and team play and the
+5% is 386 cases (±3 points on a yes-rate near 90%), 10% is 772 (±2). `python scripts/dev/count_examples.py` counts every scored movement and team play and the
 review pool (the same rules as *Draw a new review set*), then gives the number of cases for 5% and 10% of it and how
 precise each would be (`--pct 5 10 15` for other shares, `--by-match` for one row per match).
 
@@ -796,12 +794,12 @@ Check the effect with a fresh development review after the rescore.
 0%, contours 100%, suggestion 100%, contested 100% (7 unsure). The space is right; the open questions are about pass
 difficulty: R12, R13, R30 (a defender between passer and receiver), R28 (should read as little room). Data: R10 (a
 keeper's long kick, like a goal kick), R18 and R24 (possession tagging).
-- `scripts/check_pass_lane.py`: real passes grouped by the nearest defender standing between passer and receiver
+- `scripts/dev/check_pass_lane.py`: real passes grouped by the nearest defender standing between passer and receiver
   (projection in the middle 70% of the pass), with completion and the model's chance; and SkillCorner's options by the
   same distance, with how often each was the one played. The model already sees blockers (`lane_margin`,
   `lane_defenders`, `line_dist`, `def_near_line`); this checks whether it sees enough of them. On the two test
   matches completion barely falls with a blocker within 1 m (likely lofted passes), and the model sits close to it.
-- `scripts/count_keeper_kicks.py`: long keeper kicks from open play (keeper possession ending in a long pass, not a
+- `scripts/dev/count_keeper_kicks.py`: long keeper kicks from open play (keeper possession ending in a long pass, not a
   restart), the set-piece window applied to them, and the movements, credited movements and review-pool cases inside.
   Two test matches: about 9 a match, 4.0% of movements, 1 of 26 pool cases. Full data (v11): 122 kicks (6.1 a match),
   1,928 movements (3.3%), 103 credited (2.7%), 85 of 3,317 pool cases (2.6%). Since then they are left out like set
@@ -820,7 +818,7 @@ defenders 100%, missed 0%, contours 96.3% (R01: "a really tight squeeze"), sugge
 (the ball is kicked away at once), R23 (a long keeper pass: drawn before the keeper-kick rule was loaded), R24 (very
 short window).
 
-From set 11 the blind review grades one runner and one pulled defender at a time (Ben: a finer grain grades the model
+From set 11 the blind review grades one runner and one pulled defender at a time (a finer grain grades the model
 better). `review.new_set(per_defender=True)` gives each credited movement one of its pulled defenders, picked at random
 (keepers only if there is no one else), saved as `defender_id`/`defender` in `cases.csv`; team plays are no longer drawn
 (the dashboard passes `team_plays=None`). Opening such a case shows that movement with only that defender
@@ -830,11 +828,21 @@ and says how many others the movement pulled. Two after-reveal questions are rew
 carry over): "Was the marked defender really pulled by this movement?" and "Is the marked space (the contours) the
 space his pull actually opened?". Blind questions are unchanged; the title only names the defender after the reveal.
 
+**Documentation review (2026-12-15).** Every notebook's markdown, the dashboard's About items and the guide checked
+against the code. Fixed: 01's run thresholds (2.24 m/s, not 4 m/s), its pull test (now listed in full: share, cosine,
+20 m distance, carries' 12 m draw, getting ahead of the team, expected spot from the start), gross and lost space, the
+center-back rule and two dead section references; 02's scorecard row for the review (current checklist ids, "graded
+with the model on screen", pointer to `docs/FINAL_REVIEW.md`) and the review columns it exports; the dashboard's
+review checks (current ids), *Limitations* (attribution, switching defenders, kickoffs, team plays full run only),
+*Pulled* (the line shows only while he is pulled) and *Set pieces* (the restart and two more, at most 20 s); this
+guide's project tree, environment section and troubleshooting row. The guide and code comments now describe the
+project in neutral terms.
+
 **Negative net worded by xThreat (2026-12-15).** The panel's note, the list's Net tooltip, the About item and
 METHODS §5 now say the net is negative **by xThreat value**: the ground covered is worth more xThreat than the ground
 opened, even when the pull opened more square meters.
 
-**Gross and net space; new "This play" panel (2026-12-15).** Ben asked for the actual (signed) value instead of
+**Gross and net space; new "This play" panel (2026-12-15).** Requested: the actual (signed) value instead of
 max(net, 0), a column for both gross and net, the opened/covered split in the panel, and a cleaner right column.
 - `score_run` (core.py and 01_pipeline.ipynb) now also returns `created_gross` (space the pull opened, positive part of
   the counterfactual difference) and `created_lost` (ground the pulled defenders now cover); gross − lost = `created`.
@@ -852,7 +860,7 @@ max(net, 0), a column for both gross and net, the opened/covered split in the pa
 Rerun `scripts/add_gross_space.py` then `scripts/export_quick_bundle.py` (which re-saves the showcase plays with the new
 panel).
 
-**Net space shown and explained (2026-12-14).** Ben asked why a play (Bérenguer, 1925299, 52:48) showed −0.134
+**Net space shown and explained (2026-12-14).** Prompted by a play (Bérenguer, 1925299, 52:48) showed −0.134
 xT·m². `created` is the net over the whole pitch (actual minus counterfactual pitch control, value-weighted, at the
 movement's end); the headline `created_opp_half` = max(created, 0) × the share in the opponent's half, so it never goes
 below 0. The play panel now leads with the headline ("Space created: x in the opponent's half") and adds "Net over the
@@ -860,10 +868,10 @@ whole pitch: y", with an explanation when y is negative (the pulled defender end
 than the spot he left, usually pulled toward his own goal). The *Space created* About item explains the same. The
 saved showcase plays carry the panel text, so rerun `python scripts/export_showcase.py`.
 
-**Showcase plays saved ahead (2026-12-14).** Ben's grader run: about 6 min from the start to the page (install and
+**Showcase plays saved ahead (2026-12-14).** A grader-style run: about 6 min from the start to the page (install and
 download included) and 5+ min before the first showcase play opened, because the preloader computed the plays on the
 grader's machine after loading both matches. Now `scripts/export_showcase.py` (run by `export_quick_bundle.py`)
-computes them in Ben's environment and saves them to `quick_results/showcase_plays.json.gz`; the dashboard loads them
+computes them in the author's environment and saves them to `quick_results/showcase_plays.json.gz`; the dashboard loads them
 at start and the preloader only does what's missing, opening match first. Test on a fresh start: showcase plays
 opened in 0.4–0.6 s; 4 plays saved in 0.5 MB.
 
@@ -874,8 +882,8 @@ it and how to test it; *Setup* updated for the pinned versions and `get_data.py 
 added. Test (shortened tracking): tracking for both matches ready in 3 s, 4 showcase plays in 40 s, a preloaded
 play opened in 0.2–1.1 s.
 
-**Quick bundle without pyarrow (2026-12-14).** Ben's grader test failed loading `quick_results/runs.pkl`: pandas 3
-stores text with pyarrow when it's installed (it is in Ben's environment), and the pickle then needs pyarrow, which a
+**Quick bundle without pyarrow (2026-12-14).** A grader-style test failed loading `quick_results/runs.pkl`: pandas 3
+stores text with pyarrow when it's installed (it is in the author's environment), and the pickle then needs pyarrow, which a
 grader's install doesn't have. `export_quick_bundle.py` now saves text columns, column names and the index as plain
 objects, and stops with a message if a saved table still mentions pyarrow. Tested: exported with pyarrow installed,
 loaded and checked (all same) without it.
@@ -900,8 +908,8 @@ Verify filter (credited pulls). The pickles need pandas 3, numpy 2 and scikit-le
 for Python 3.11+ and pandas 3.x. Tested in a fresh venv: no scoring, dashboard up in 7 s, a play in about 2 s (on
 shortened test tracking).
 
-**Requirements moved to Ben's versions (2026-12-14).** `requirements.txt` and `pyproject.toml` now ask for numpy
-2.x and scikit-learn 1.7.2 exactly (pandas 2–3, Python 3.10–3.13), the versions Ben's environment fits the models
+**Requirements pinned to the project's versions (2026-12-14).** `requirements.txt` and `pyproject.toml` now ask for numpy
+2.x and scikit-learn 1.7.2 exactly (pandas 2–3, Python 3.10–3.13), the versions the models are fitted
 with (numpy 2.3.3, scikit-learn 1.7.2, pandas 3.0.1). With the old pins (numpy below 2, scikit-learn below 1.6) a
 grader's install couldn't read `models/pass_model.pkl`. Tested in a fresh Python 3.12 venv: install 32 s, quick
 pipeline and tests pass, a scikit-learn 1.7.2 pickle in `models/` loads and the dashboard's note says so.
@@ -947,7 +955,7 @@ or defender doing his job (17), another defender also pulled (14), tracking back
 kickoffs (4; not treated as set pieces), possession tagging (15), tracking (12). About 10 points lower than
 development, mostly because there were no "unsure" answers this time.
 
-**Feature importance (2026-12-14).** `scripts/feature_importance.py`: permutation importance for the two pass models,
+**Feature importance (2026-12-14).** `scripts/dev/feature_importance.py`: permutation importance for the two pass models,
 held out by match (5 folds; each input shuffled 5 times on the left-out matches). Pass success is scored by AUC on
 held-out real passes, played by AUC on held-out options, with the comparison inputs (`reach`, `reach_gap`, `xt_gap`)
 built as `fit_pass_model.py` builds them. Writes `data/outputs/feature_importance.csv` and
@@ -955,7 +963,7 @@ built as `fit_pass_model.py` builds them. Writes `data/outputs/feature_importanc
 importance; it says how much the model uses an input, not the direction. The rest of the project has no learned
 weights to rank: the space model is rules, the expected spot depends on the ball's position, the keep curve on room.
 
-Ben's run (v_final, 48,274 options, 16,054 passes). Pass success leans on the pass's path (nearest defender to it
+The full run (v_final, 48,274 options, 16,054 passes). Pass success leans on the pass's path (nearest defender to it
 +0.015 AUC, defenders in it +0.012, defender's time to it, defenders near it), the forward distance (+0.011) and the
 nearest defender to the spot (+0.009). Played leans on the nearest defender to the ball (+0.026), to the spot, the
 receiver's speed, the forward and sideways distance, the chance it arrives and the receiver's lead at the spot; the
@@ -970,17 +978,17 @@ to where the ball went) is for after the submission.
 influence and pitch control (Fernández & Bornn 2018), value and reach, the leave-one-match-out expected spot with the
 start offset, the stand-out and pull tests, the counterfactual space and its opponent's-half share, arrival times,
 margins and free room, the two pass models, suggestion quality and usable space, and the review. Math is GitHub
-Markdown ($…$, $$…$$). The README (Ben's wording) can link it in one line.
+Markdown ($…$, $$…$$). The README (the author's own wording) can link it in one line.
 
-**v_final (2026-12-10).** Ben reruns everything as `PIPELINE_VERSION = "v_final"` before the final review, for
+**v_final (2026-12-10).** Everything is rerun as `PIPELINE_VERSION = "v_final"` before the final review, for
 completeness. Nothing in movement detection or scoring (score_run) changed after v11 (`OTHER_PULL_RULE` is off), so
-the movements, credited defenders and space numbers should come out identical; `scripts/compare_versions.py v11
+the movements, credited defenders and space numbers should come out identical; `scripts/dev/compare_versions.py v11
 v_final` checks that match by match. What does change: anything computed by the current pass and room models
 (suggestions, usable space, which `score_usable.py` recomputes) and everything labeled with the version (results files,
 review sets, the usable-space file, the start-up cache). Order: extract_core, rescore in 01_pipeline, run_all
 (pass model, room threshold, usable space), compare_versions, count_examples, then draw the final 300.
 
-**Final review format (2026-12-10).** Ben: the final review shows every credited defender (as in set 18), one set of
+**Final review format (2026-12-10).** The final review shows every credited defender (as in set 18), one set of
 300 drawn and graded as usual, avoiding "unsure". The set-size box now goes to 400 (was 200). Report the tally's
 "random draws only" column (the "top" draws, about 10%, are picked for their space).
 
@@ -994,14 +1002,14 @@ stand-out rule). Unsure answers are the main drag on sample size ("not sure if t
 Note: from set 18, "really pulled" covers every marked defender, so one wrong defender among three makes the case "no":
 stricter than sets 15–17 (one defender), so keep one format for the final review.
 
-**The pull line only while the mover is pulling (2026-12-10).** Ben (set 17, R26): a line jumping to another player
+**The pull line only while the mover is pulling (2026-12-10).** Review set 17 (R26): a line jumping to another player
 (the one on the ball) is confusing. `space.js` now draws the dotted mover-to-defender line only on frames where the
 per-frame attribution says a considered mover is pulling him (`kind == "pulled"`); "pressing the ball", "didn't
 track back" and "nobody nearby" draw no line, so the line appears while the pull is on and disappears when it stops.
 Display only: the credit is still decided once over the whole movement; hovering the defender's circle still says
 which case it is.
 
-**Every credited defender shown again; no questions before the reveal (2026-12-10).** Ben: show every defender the
+**Every credited defender shown again; no questions before the reveal (2026-12-10).** Show every defender the
 movement is credited with, which makes "missed defender" useful on credited cases again; and don't show the grayed-out
 questions before the reveal, since which questions a case gets gives away whether the model credits it.
 `review.PER_DEFENDER = False`: new sets have no `defender_id` and list the credited defenders in a `defenders` column,
@@ -1017,16 +1025,16 @@ R26: the movement's credit is decided once, at its end, over the whole movement;
 between the runner and whoever has the ball, so once blue 23 had the ball and red 19 closed on him the line went to
 blue 23. R29 noted as a great example.
 
-**"Missed defender" stays on every case (2026-12-10).** Ben noted that with one pulled defender per case the question
+**"Missed defender" stays on every case (2026-12-10).** With one pulled defender per case the question
 matters little on credited cases, and decided to leave the checklist as it is (a change limiting it to uncredited
 cases was made and withdrawn the same day; update-missed-q.zip should not be used).
 
-**No single-frame windows (2026-12-10).** Ben, after sets 13 and 16 (start, peak, pass and prime on the same frame):
+**No single-frame windows (2026-12-10).** After sets 13 and 16 (start, peak, pass and prime on the same frame):
 `loader.add_live_window` puts `live_s` on every movement at load (seconds from its start to his team's next pass;
 also added to an older start-up cache), and `loader.long_enough` drops those under `MIN_LIVE_S` (0.3 s) from the
 dashboard's movement list (`plays_for`, not the verify filters) and the review draws (`review.new_set`);
 `count_examples.py` reports how many and sizes the review pool without them. Scoring and totals are unchanged.
-Pool before (v11): 4.4% of reviewable movements under 0.3 s; every case Ben called "single frame" or "really short"
+Pool before (v11): 4.4% of reviewable movements under 0.3 s; every case the reviewer called "single frame" or "really short"
 was at 0.1 s or less. Earlier he had kept them (a 0.5 s floor, 2026-12-09); this is the narrower version.
 
 Check results (v11, 180 reviewed cases, 2026-12-10): no pull measure separates the answers. Against "was it this
@@ -1059,7 +1067,7 @@ movement list (`plays_for`; the SkillCorner verify filters still show everything
 earning credit, and `abnormal` is saved for every movement, so no rescore. Test matches: 11% of movements (216 of
 2,544, before the set-piece and unsettled filters).
 
-**Minimum pull and run test: the check (2026-12-09).** Ben wants a minimum distance pulled, and sees false-positive
+**Minimum pull and run test: the check (2026-12-09).** Requested: a minimum distance pulled; the reviews also show false-positive
 runs that only follow the play. `check_pull_and_run.py` (nothing changes) measures, at the end of each movement as
 score_run does: for every credited pull, `off_spot_m` (distance from his expected spot, start offset carried; scoring
 needs `DRAG_MIN_DEV` 1.5 m), `growth_m` (further from his spot than at the start; `DEV_GROWTH_MIN` 1 m) and
@@ -1070,10 +1078,10 @@ no answers each removes and what share of credited pulls / movements. Set 15 so 
 movements was answered "not a real run"; all 7 non-runs were uncredited, so the abnormal test already keeps
 following-the-play movements from being credited.
 
-Ben's run (v11, 30 checklist-2 cases). Pull size: the "not really pulled" answers sit *further* from their expected
+The v11 run (30 checklist-2 cases). Pull size: the "not really pulled" answers sit *further* from their expected
 spot (median 10.9 m against 4.1 m for yes) and grew more (3.6 m against 1.4 m); any floor removes more yes than no
 (off-spot under 3 m: 3 of 6 yes, 0 of 3 no). So the false positives aren't small pulls: the defender is far from the
-spot the model expects yet, as Ben judges it, in a sensible position, which points at the expected spot (or at what
+spot the model expects yet, as the reviewer judges it, in a sensible position, which points at the expected spot (or at what
 "out of position" means), not at a minimum distance. Only 9 decided answers: no floor set. Run test: the non-runs are
 the movements that don't stand out from the team's shift (rel_move_m median 2.5 m against 7.3 m; under 3 m removes 5
 of 7 no and 2 of 19 yes; ahead_m under 3 m the same), which is the existing `abnormal` test; none of the 10,614
@@ -1087,7 +1095,7 @@ movements the model then rightly credits nothing for. The theme in the notes: "m
 space" (R07, R12, R22, R27) and "in the spot he should be" (R19, R21): credited pulls that leave the defender in a
 reasonable position. Wording: the no-contours notice and the reveal now say "pulling a defender out of position".
 
-**Review checklist 2: false positives and false negatives (2026-12-09).** Ben: drop the questions answered before
+**Review checklist 2: false positives and false negatives (2026-12-09).** Drop the questions answered before
 the reveal (not useful for validation), ask about false positives and false negatives, draw movements the model
 didn't credit, and start the list of reviewed plays over. `review.DEFAULT_QUESTIONS` (all after the reveal; `applies`:
 credited, uncredited or all): `run_real` (all), `pull_real`, `dragged_correct` (now "was it this movement that pulled
@@ -1103,18 +1111,18 @@ defender too; each for all cases and for random draws only. With uncredited move
 questions or blind button, the play still opens with the model hidden; one *Model right* button; new questions pick
 which cases they apply to.
 
-Set 14 (checklist 1, the last one; after-reveal answers only, as Ben asked): 21 credited, 9 not. Credited: marked
+Set 14 (checklist 1, the last one; after-reveal answers only, as requested): 21 credited, 9 not. Credited: marked
 defender pulled by this movement 16 of 20 decided (R04, R05, R06, R19 by another attacker; all four random draws:
 4 of 12 random credited cases), contours, suggestion and contested call 21 of 21, no missed defender. Not credited:
 1 of 9 pulled a defender the model missed (R02, red 23). R19's line moving to red 28 later: an individual play's line
 (`pull_credit`) only weighs the runner and the player on the ball, so once red 28 has the ball and the defender closes
 on him, the line goes to red 28; the movement's credit was decided at the end of the movement, before that.
 
-**Clock labels without the period (2026-12-09).** Ben: the clock alone tells the half. `core.match_clock`, the
+**Clock labels without the period (2026-12-09).** The clock alone tells the half. `core.match_clock`, the
 review's `event_clock`, the dashboard's `clock_of` and `clock_ff` now give "18:04" (and "61:45:07" with frames) instead
 of "P1 18:04". The data never had a "P": it stores `period` as 1 or 2. *Go to a moment* reads a bare clock as the
 first half under 45:00 and the second from 45:00 on; typing the old "P1 47:10" still reaches first-half stoppage time.
-Earlier review sets keep the clocks they were saved with; the README's one "P1 08:07" is Ben's wording to change.
+Earlier review sets keep the clocks they were saved with.
 
 **Set 13 (2026-12-09, after the pass-feature and room refits).** 30 cases: real, pulled and opened 100% of decided
 (9 unsure each), data issue 10.7% (R18, R25, R30 tracking; R29 tagging), marked defender 95.5% (R22 wrong; R10, R11
@@ -1126,15 +1134,15 @@ floor for the pool. Misattributed pulls (sets 11–13: R13, R27; R23; R10, R11, 
 error; `check_other_pulls.py --movers-only` retests the rejected rule with only teammates making their own detected
 movement at the same time as candidates (test matches: 3.2% of credits flagged, against 6.4% with every teammate).
 
-Ben's results on all 20 matches (2026-12-09). `--movers-only`: flags 17.6% of credited pulls; of 112 decided review
+Results on all 20 matches (2026-12-09). `--movers-only`: flags 17.6% of credited pulls; of 112 decided review
 cases it catches 2 of 3 marked wrong (R27, R22; not R13) but takes 22 of 109 marked right. Rejected like the first
 version: when several attackers move together, direction and closeness can't say which one pulled him. Misattributed
 pulls stay a known limitation (3 wrong of 112 decided, 2.7%, plus some unsure). `check_short_small.py`: pool 3,232;
 live window median 2.7 s, under 0.5 s 6.9% (222), under 1 s 14.1%; space median 0.026, under 0.005 16.8%. Four of
-the six cases Ben called short or small have live windows of 0.1 s or less (R24 set 9, R09, R15, R23); the two tiny
+the six cases the reviewer called short or small have live windows of 0.1 s or less (R24 set 9, R09, R15, R23); the two tiny
 spaces (R09, R23) are among them, so a live-window floor covers both themes and a space floor isn't needed.
 
-**Pass models that tell runners apart (2026-12-09).** Ben: no two players should show the same number. New
+**Pass models that tell runners apart (2026-12-09).** Requirement: no two players should show the same number. New
 `PASS_FEATURES` (both models): `recv_dist` (receiver to spot), `t_run` (his time there, turn included),
 `recv_closing` (his speed toward the spot), `timing` (ball arrival minus his: who waits for whom),
 `def_closing_ball` (the fastest defender within `PASSER_PRESSURE_M` 10 m closing on the ball: pressure on the passer),
@@ -1157,14 +1165,14 @@ little room, not 0, so two such runners no longer tie at 0 m². Ties left: when 
 for everyone sent there), and the spot-level numbers (*Control*, the *free right now* area of *Long run*), which are
 the same for runners sent to the same spot.
 
-Ben's refits on all 20 matches (2026-12-09): pass success AUC 0.867 on real passes, the same as with the old
+Refits on all 20 matches (2026-12-09): pass success AUC 0.867 on real passes, the same as with the old
 features (Brier 0.101 against 0.100 before calibration): the new features neither help nor hurt accuracy. Played model
 AUC 0.634 (0.629 with the old features); `PLAYED_MIN_P` 0.20 now marks 10.4% of options, played 18.0% of the time. The
 report's tie table counts SkillCorner's options (each teammate where he is), where identical shown numbers were
 already rare (reach 3.1% → 2.8%, attempted 0.3% → 0.3%); the dashboard's case, runners sent to the same spot, is
 the test-match check above (114 → 8 of 240). Room with the weighted rule: 300 passes, ROOM_MIN_M2 4 m², kept 38%
 under 10 m² against about 74% above; 31% of top suggestions at the space peak are now tight (31% with no free
-patch next to the spot at all), against 20% with the first own-room rule. Ben's first own-room fit (2026-12-09, the version before this one): 300
+patch next to the spot at all), against 20% with the first own-room rule. The first own-room fit (2026-12-09, the version before this one): 300
 passes, ROOM_MIN_M2 6 m², kept 41% at 0–10 m² against 55–84% above; refit with this version.
 
 **Set 12, first half, and each runner's own room (2026-12-08).** 15 of 30 cases answered: real, pulled and opened
@@ -1172,7 +1180,7 @@ passes, ROOM_MIN_M2 6 m², kept 41% at 0–10 m² against 55–84% above; refit 
 100%, one data issue (R26 tagging). Notes: "running with the play" (R19, R22, R27, R29, and R23's runner); R18
 offside players who could have checked back onside and made the run; R23 the pull came from another player.
 
-Ben's report: clicking the verdicts of two runners gave the same free room (4 m²), the same "possession held" and the
+Reported: clicking the verdicts of two runners gave the same free room (4 m²), the same "possession held" and the
 same "attempted" rate. The room was the cause: `free_room` measured the *team's* free patch around a spot (team pitch
 control ≥ 0.5, no defender within 3 m), so any two runners sent to the same spot, or to spots touching the same
 patch, got the same room and so the same keep chance (on the test matches 73% of top-five runner pairs at the
@@ -1196,7 +1204,7 @@ contours 100% (4 unsure), suggestion 100%, contested 100%. R29 and R30: "great e
 
 | Theme | Cases | Change |
 |---|---|---|
-| Defender pulled by another attacker, not the credited mover | R13 (blue 10, not blue 55), R27 (blue 10, not carrier blue 8) | `OTHER_PULL_RULE` (off until the next rescore) and `scripts/check_other_pulls.py` |
+| Defender pulled by another attacker, not the credited mover | R13 (blue 10, not blue 55), R27 (blue 10, not carrier blue 8) | `OTHER_PULL_RULE` (off until the next rescore) and `scripts/dev/check_other_pulls.py` |
 | Clip ends before the pass | R24 (a 0.8 s movement) | `PASS_SHOW_S` 2 → 4 s; a note above the pitch when the next pass is still after the clip |
 | Pass tighter than shown | R15 ("not a big deal") | not changed: one case; the fitted room threshold stays |
 | Tracking or tagging | R04, R08, R28 | not changed: data |
@@ -1205,13 +1213,13 @@ contours 100% (4 unsure), suggestion 100%, contested 100%. R29 and R30: "great e
 the player on the ball). If one who moved at least `OTHER_MIN_MOVE_M` (2 m) beyond his team's shift explains the
 defender's movement `OTHER_PULL_MARGIN` (1.25) times better than the mover does (same score: direction lined up ×
 closeness), the result is `"other"` and the defender isn't credited to this movement. It changes what scoring saves, so
-it is off until the next rescore: run `python scripts/check_other_pulls.py` first. Without rescoring, it flags every
+it is off until the next rescore: run `python scripts/dev/check_other_pulls.py` first. Without rescoring, it flags every
 saved credit the rule would take away and compares the flags with the `dragged_correct` answers of every saved review
 set from the same pipeline version (`--margin`, `--min-move` to try other values). On the two test matches it flags
 6.4% of credits. If it removes the credits marked wrong without many marked right, set `OTHER_PULL_RULE = True` and
 `PIPELINE_VERSION = "v12"` in the notebook and rescore.
 
-Result on Ben's data (v11, 2026-12-07): of 79 decided review cases it flagged 1 of the 2 marked wrong (R27, not R13)
+Result on the full data (v11, 2026-12-07): of 79 decided review cases it flagged 1 of the 2 marked wrong (R27, not R13)
 and 20 of the 77 marked right (8 of 24 in the per-defender set 11, including R29, a "great example"). It takes far
 more right credits than wrong ones, so `OTHER_PULL_RULE` stays off. A pull that a different attacker caused
 (set 11 R13, R27: about 8% of decided per-defender cases) is listed as a known limitation instead.
@@ -1289,7 +1297,7 @@ it learned from passes players chose, so for a pass nobody would try it extrapol
 isotonic-calibrated) is fitted to SkillCorner's `targeted` flag: of each possession's passing options, which one was
 played. `core.pass_played` gives the chance for any spot; `pass_risk` returns `p_played` and `rare` (below
 `PLAYED_MIN_P` = 0.20). A rare pass counts as contested and is drawn like little free room (very thin dashed
-contours): Ben's call that a pass nobody tries is worth no more than one with no room to receive. The details box
+contours): the call is that a pass nobody tries is worth no more than one with no room to receive. The details box
 always shows "Players choose a pass like this about X% of the time". Not used in the ranking. Guard: it only marks
 passes rare when its held-out AUC (saved as `choice_auc`, loaded into `CHOICE_AUC`) reaches `CHOICE_MIN_AUC` 0.60;
 otherwise it is shown but contests nothing. The report's *Played model* section gives the AUC, a calibration table
@@ -1300,7 +1308,7 @@ is 0.20: 6.2% of options fall below, and they were played 16.5% of the time, abo
 table is in-sample (the isotonic step is fitted to the same held-out predictions), so read it for the spread, not as
 a check. A model comparing each option with the passer's other options would do better (choices are relative). Rerun `fit_pass_model.py` (no rescore), then `score_usable.py` is unchanged.
 
-**Dashboard pass (2026-12-06, Ben's notes).**
+**Dashboard pass (2026-12-06, review notes).**
 - Hover over a star or its space shows one line ("pass to X works ~72.4%"); clicking either opens the full details
   under the pitch (the same box for both), closed with the x. The details give the opened space inside the contours
   around that spot (m², counted from the drawn contour grid) as well as the free room.
@@ -1317,7 +1325,7 @@ a check. A model comparing each option with the passer's other options would do 
 - Team names come from SkillCorner's match files: team 1803 is Western United (Ibusuki, Garuccio, Ruhs, Walatee in
   2024/25), team 2902 is Western Sydney Wanderers (Kraev, Sapsford).
 
-**Comparing the opened-space options (after set 8, Ben's notes).** The quality of a pass into a spot is now the
+**Comparing the opened-space options (after set 8, review notes).** The quality of a pass into a spot is now the
 chance it works (pass model) x the chance the team keeps the ball given the free room there (`keep_chance`: the
 isotonic kept-rate-by-room curve from `fit_room_threshold.py`, saved as `keep_x`/`keep_y` in `room_threshold.json`;
 `ROOM_KEEP_X`/`ROOM_KEEP_Y` hold the first fit as defaults). It is used three ways, weighted by `W_ROOM` (1; 0 turns
@@ -1362,7 +1370,7 @@ kick is in the air, SkillCorner tags possessions to players it flies over, so th
 the ball comes down to `AERIAL_MAX_Z_M` (1.8 m) or lower during it (tracking ball height), or it is a header
 (`real_possessions`). If a match's tracking has no ball height, every possession counts as before.
 `count_examples.py` reports how many fly-over possessions it found; 0 means the height isn't in the data.
-`scripts/show_aerial.py` lists the restarts with fly-overs (match, clock, restart type, the players it flew over and
+`scripts/dev/show_aerial.py` lists the restarts with fly-overs (match, clock, restart type, the players it flew over and
 the ball's height, and the window before and now) in seconds; type a clock into the dashboard's clock box to watch one. The flags
 are set when the results load, so this takes effect on restart, rescore or not.
 
@@ -1376,8 +1384,8 @@ jitter at the start, no effect).
 | Theme | Cases | Change |
 |---|---|---|
 | Small opening, not a realistic pass | R04, R07, R11, R13, R28 | tight-space rule (below) |
-| Pass harder than suggested | R10, R12, R18, R20 | not changed: `PASS_OPEN_P` stays 0.70 (Ben's call); the room rule catches some |
-| Short start-to-pass window (the passer had already chosen) | R08, R11, R15 | kept as is for now (Ben's call) |
+| Pass harder than suggested | R10, R12, R18, R20 | not changed: `PASS_OPEN_P` stays 0.70 (a deliberate choice); the room rule catches some |
+| Short start-to-pass window (the passer had already chosen) | R08, R11, R15 | kept as is for now (a deliberate choice) |
 | Runner choice | R06 (one further ahead), R19, R24 | not changed (the model is consistent; noted) |
 | Fantastic example | R29 (Adelaide team play, P1 34:54) | kept for the write-up |
 
@@ -1402,7 +1410,7 @@ about 70–75%. So the threshold is effectively "no free room" (under one 4 m² 
 there. The first run used a 10-point fallback (16 m²) because a sub-cell threshold was wrongly treated as trivial;
 fixed, so the 50% rule stands.
 
-**Set 6 (already out of position).** 31 cases on v9; 17 had no note (good examples, by Ben's rule that a case
+**Set 6 (already out of position).** 31 cases on v9; 17 had no note (good examples, by the rule that a case
 without a note is good). The main theme, in 7 cases (R01, R04, R08, R15, R17, R20, R31): the defender was already
 where he ended up *before* the movement began, so the movement didn't pull him there.
 
@@ -1469,3 +1477,12 @@ suggestions), so they take full effect at the final rescore (v10); the dashboard
 None of this changes how movements, pulls or space are scored, so `PIPELINE_VERSION` stays v9 and no rescore is
 needed now. The saved suggestion columns and `02_validation`'s next-pass test still use the v9 suggestion rules
 until the version is bumped to v10 at the final rescore.
+
+**Quick requirements and developer scripts (2026-12-15).** Added `requirements-quick.txt`, the quick view's packages
+only (pinned numpy, pandas, scipy, scikit-learn, plus matplotlib, dash, plotly): about 440 MB and 10,700 files against
+about 600 MB and 21,800 for `requirements.txt`. The README's quick view installs it; the full project still installs
+`requirements.txt`. Tested in a fresh Python 3.12 environment with only those packages: `run_all.py --quick` opens the
+dashboard and plays load. The one-off check scripts (`check_*`, `compare_versions`, `count_*`, `feature_importance`,
+`show_aerial`, `tidy_in_place`) moved to `scripts/dev/`, listed in `scripts/dev/README.md`; `scripts/` now holds only
+what the pipeline and the quick view run. README step 4 shortened ("both players' turns" for the passer's and receiver's turns, both pass-model
+features).
