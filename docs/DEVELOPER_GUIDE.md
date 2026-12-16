@@ -22,6 +22,7 @@ analytics-cup-football/
 │   ├── loader.py              loads the notebook's cached outputs into core
 │   ├── review.py              the blind review tab: review sets, answers, tallies
 │   ├── figures.py             the space maps: teams, defenses and players (the README figure)
+│   ├── tendencies.py          showcase plays as player, team and league tendencies (notebook 04, section 9)
 │   └── api.py                 small public API: load, movements, top_space_creators, score_movement
 ├── app/
 │   ├── dashboard.py           the interactive dashboard (Dash + Plotly)
@@ -37,6 +38,7 @@ analytics-cup-football/
 │   ├── add_gross_space.py     gross and lost space per credited movement (data/outputs/space_gross.csv)
 │   ├── export_quick_bundle.py saves the full run's results for the two quick matches into quick_results/
 │   ├── export_showcase.py     works out the showcase plays ahead (quick_results/showcase_plays.json.gz)
+│   ├── showcase_context.py    each showcase play as a player, team and league tendency (zones/showcase_context.md)
 │   ├── check_quick_bundle.py  checks the quick view gives the same results as the full run
 │   └── dev/                   one-off checks used while tuning (see scripts/dev/README.md): counts, version
 │                              comparisons, feature importance, rule checks, tidy_in_place.py
@@ -365,6 +367,9 @@ pip install -r requirements-quick.txt   # the quick view's packages only
 python scripts/get_data.py --quick      # the two quick matches' tracking, ~190 MB
 python scripts/run_all.py --quick       # opens the dashboard
 ```
+
+Timed on Windows from a fresh clone with no pip cache (2026-12-15): clone 0:07, environment 0:14, install 3:30,
+download 0:45, then 1–2 minutes until the first play can be watched: about 6 minutes in all.
 
 Measured on the author's laptop (2026-12-14): the download is under a minute (clone 181 MB at 16 MB/s plus 186 MB of
 tracking), the dashboard is up a few seconds after `run_all`, and nothing is scored. What makes that work:
@@ -1503,3 +1508,30 @@ suggestion sensible 99%, missed pull 9%) instead of "pending". `review.tally` is
 picked "top" and patchy-tracking cases too. `scripts/dev/update_scorecard_review.py` writes the same row into
 scorecards already saved, without rerunning the notebook. RESULTS.md's pass-model line now gives the 16,054 held-out
 passes and the Brier scores (0.099 against SkillCorner's 0.084), confirmed from `pass_model_report.md`.
+
+**Quick view re-timed (2026-12-15).** Fresh clone on Windows, no pip cache, with `requirements-quick.txt`: clone 0:07,
+environment 0:14, install 3:30 (7:03 with the full requirements), download 0:45, 4:39 before the dashboard starts and
+1–2 minutes more to the first play. README now says "about 6 minutes" (was 8).
+
+**Showcase plays as tendencies (2026-12-15).** New `src/spacecreation/tendencies.py` (`showcase_context(core)`), run by
+`scripts/showcase_context.py` and by notebook 04's new section 9. For each play in `app/showcase.csv` it reports: the
+**pattern** (all league movements of the same shape: carry or off-ball, start lane group wide / half-space / center,
+sideways direction inward / outward / straight with a `SIDE_M` = 3 m threshold) with its pull and create-space rates,
+center and box shares and negative-net share; the **movement type**'s share of league and team space; the **player**'s
+pull and create rates, rank per 30 minutes with the ball (at least 90 minutes), share of his movements with this shape,
+where his space opens and his negative-net share; the **teams**' zone indexes (attacking team creating, opponent
+conceding) for the lane and depth where the play's space opened; and the play's length percentile against movements of
+`LONG_S` = 4 s or more. Set-piece restarts are left out, as in notebook 04. Writes
+`data/outputs/zones/showcase_context.md` and `showcase_context.csv`. Tested on the two-match test data; showcase plays
+are matched by player and clock within 3 s, as in the dashboard.
+The player rank now casts player ids to integers before joining minutes (the first run ranked nobody), prints a
+warning when no player reaches `MIN_MINUTES`, and shows each player's minutes with the ball.
+
+**Expected-spot figure from real data (2026-12-15).** New `scripts/expected_spot_figure.py --match <id> --player
+"<name>" --clock mm:ss`: for the defender that showcase movement pulled, at the movement's end, it draws every moment
+in the other matches where a defender of the same team, role and phase stood with the ball nearby (as the model was
+fitted, leave-one-out, offsets from the block centre placed on today's block, shaded by the Gaussian ball-distance
+weight), the model's expected spot, his real position, the attacker and the ball. With too little data for his own
+team it uses every team's defenders in that role, as the model's fallback chain does, and says so on the figure.
+Writes `docs/img/expected_spot_<player>_<clock>.png` (1920x1080) for the video's expected-spot slide. Tested on the
+two-match test data.

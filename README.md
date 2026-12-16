@@ -46,7 +46,7 @@ python -m venv .venv
 .venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 ```
 
-**Quick view** (about 8 minutes, mostly the install): downloads two matches and opens the dashboard on showcase plays from the full run's saved results:
+**Quick view** (about 6 minutes, mostly the install): downloads two matches and opens the dashboard on showcase plays from the full run's saved results:
 
 ```
 pip install -r requirements-quick.txt
