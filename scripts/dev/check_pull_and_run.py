@@ -1,4 +1,4 @@
-"""Where would a minimum pull, or a stricter run test, separate your "yes" and "no" answers? (review set 15:
+"""Where would a minimum pull, or a stricter run test, separate the reviewer's "yes" and "no" answers? (review set 15:
 credited pulls that leave the defender in a reasonable position, "minimal pull, minimal space"; and movements that
 only follow the play.)
 
@@ -23,7 +23,7 @@ and measures, at the end of each movement (the frame scoring uses):
     ahead_m      how far he got ahead of his team in his own direction (scoring needs ABNORMAL_AHEAD_M)
     distance_m, speed, and whether SkillCorner tagged it as a run
 
-For each measure: the median for your "yes" and "no" answers, and for a range of floors, how many of each it would
+For each measure: the median for the reviewer's "yes" and "no" answers, and for a range of floors, how many of each it would
 remove and how much of what the model credits (credited pulls, credited movements). A good floor removes most "no" and few "yes".
 
     python scripts/dev/check_pull_and_run.py          # a few minutes (every match's tracking is loaded once)
@@ -131,7 +131,7 @@ def reviewed(core):
 
 
 def table(df, col, answer, floors, pool, bad="n", unit="the pool"):
-    """Floors: of your yes / no answers, how many fall below (would be removed), and of the pool."""
+    """Floors: of the reviewer's yes / no answers, how many fall below (would be removed), and of the pool."""
     D = df[df[answer].isin(["y", "n"])]
     y, n = D[D[answer] == "y"][col].dropna(), D[D[answer] == bad][col].dropna()
     lines = [f"  {col}: median {y.median():.1f} for yes ({len(y)}), {n.median():.1f} for no ({len(n)}); "
@@ -184,7 +184,7 @@ def main():
         print("\n".join(table(Vr, col, "run_real", fl, PR[PR.credited], unit="credited movements")))
     D = Vr[Vr.run_real.isin(["y", "n"])]
     for lab, g in D.groupby("run_real"):
-        print(f"  SkillCorner tagged it as a run: {g.sk_run.mean():.0%} of your {'yes' if lab == 'y' else 'no'} "
+        print(f"  SkillCorner tagged it as a run: {g.sk_run.mean():.0%} of the reviewer's {'yes' if lab == 'y' else 'no'} "
               f"answers ({len(g)})")
     print(f"  (credited movements: {int(PR.credited.sum()):,}; SkillCorner tagged {PR[PR.credited].sk_run.mean():.0%})")
     cr = D[D.credited]

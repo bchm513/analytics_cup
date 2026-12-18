@@ -1,12 +1,12 @@
 """Tidy this project folder in place: everything that isn't part of the clean project moves into _archive/<date>/
-(ignored by git, so it leaves the repository but stays on your disk). Nothing is deleted.
+(ignored by git, so it leaves the repository but stays on disk). Nothing is deleted.
 
     python scripts/dev/tidy_in_place.py            # dry run: shows what would move
     python scripts/dev/tidy_in_place.py --apply    # move it
 
 Kept: the code (app/, src/, scripts/, examples/, tests/, the four numbered notebooks and notebooks/extras/), docs/, README.md, LICENSE.md,
 requirements.txt, pyproject.toml, .gitignore, git and environment folders, data/ (minus results from older pipeline versions) and figures/ (generated,
-ignored by git; holds your blind-review answers).
+ignored by git; holds the blind-review answers).
 """
 import argparse
 import re

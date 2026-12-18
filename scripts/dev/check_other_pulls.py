@@ -4,8 +4,8 @@
 Nothing is rescored. For every credited (movement, defender) pair in the saved results, it asks core.attribute_pull
 the same question scoring would ask with the rule on: does another attacking outfield player, who moved at least
 OTHER_MIN_MOVE_M himself, explain the defender's movement OTHER_PULL_MARGIN times better than the mover? Then it
-compares those flags with your review answers ("dragged_correct") from every saved review set, so you can see
-whether it removes the credits you marked wrong without removing many you marked right.
+compares those flags with the review answers ("dragged_correct") from every saved review set, to see
+whether it removes the credits marked wrong without removing many marked right.
 
     python scripts/dev/check_other_pulls.py                     # all matches; a few minutes
     python scripts/dev/check_other_pulls.py --margin 1.5        # try a stricter margin
@@ -136,15 +136,15 @@ def main():
         return
     X = pd.concat(rows, ignore_index=True)
     X = X[X.dragged_correct.isin(["y", "n"])]
-    print("Review cases you decided (dragged_correct y/n) against the rule's flag:\n")
-    print(pd.crosstab(X.dragged_correct.map({"y": "you: right", "n": "you: wrong"}),
+    print("Review cases decided (dragged_correct y/n) against the rule's flag:\n")
+    print(pd.crosstab(X.dragged_correct.map({"y": "review: right", "n": "review: wrong"}),
                       X.flagged.map({True: "rule: someone else", False: "rule: keep"})).to_string())
-    print("\nCases you marked wrong:")
+    print("\nCases marked wrong:")
     for r in X[X.dragged_correct == "n"].itertuples():
         print(f"  {r.set} {r.case_id}: {'FLAGGED' if r.flagged else 'kept   '}  {r.notes if isinstance(r.notes, str) else ''}")
     fp = X[(X.dragged_correct == "y") & X.flagged]
     if len(fp):
-        print("\nCases you marked right that the rule would take away:")
+        print("\nCases marked right that the rule would take away:")
         for r in fp.itertuples():
             print(f"  {r.set} {r.case_id}")
 

@@ -4,8 +4,8 @@ Everything lives in data/reviews/ (data/quick/reviews/ in quick mode):
 
     questions.json          the checklist, shared by every review set (add or delete questions from the dashboard)
     <set>/cases.csv         one review set: the sampled movements, with the model's own answers (never shown blind)
-    <set>/answers.csv       your answers, one row per case, one column per question (+ revealed, notes, updated)
-    <set>/summary.md        the tally, written each time you press "Update results"
+    <set>/answers.csv       the reviewer's answers, one row per case, one column per question (+ revealed, notes, updated)
+    <set>/summary.md        the tally, written each time "Update results" is pressed
 
 A new set can be drawn at any time; older sets are kept. Answers are "y", "n" or "u" (unsure; left out of the rates).
 """
@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 DEFAULT_QUESTIONS = [
-    # Checklist 2 (2026-12-09, Ben): every question is answered with the model on screen, and each one measures a false
+    # Checklist 2 (2026-12-09): every question is answered with the model on screen, and each one measures a false
     # positive or a false negative. "applies" says which cases ask it: "credited" (the model marks a pulled defender),
     # "uncredited" (it marks none) or "all".
     dict(id="run_real", stage="revealed", applies="all", compare=None,
@@ -42,7 +42,7 @@ DEFAULT_QUESTIONS = [
          text="Does the tracking or tagging look wrong (a missing, frozen or ghost player, a wrong possession)?"),
 ]
 CHECKLIST_VERSION = 2
-# 2026-12-10 (Ben): cases show every defender the movement is credited with again, so "missed defender" means something
+# 2026-12-10: cases show every defender the movement is credited with again, so "missed defender" means something
 # on credited cases; the pull questions are worded for several. Old wording is replaced on load (answers kept).
 PER_DEFENDER = False
 _REWORDED = {
@@ -285,7 +285,7 @@ def new_set(core, n: int = 30, seed: int | None = None, name: str | None = None,
                                        (dr if isinstance(dr, (list, tuple, np.ndarray)) else []))
                              for dr in S.dragged_ids]
     if per_defender:
-        # One runner and one pulled defender per case (review set 10, Ben): a movement that pulled several defenders
+        # One runner and one pulled defender per case (review set 10): a movement that pulled several defenders
         # becomes a case about one of them, picked at random; the dashboard shows that pull and the space it opened
         # alone. Movements the model didn't credit have no defender to mark.
         picks = []
@@ -466,7 +466,7 @@ def errors_md(A, C, cred, pct) -> list[str]:
 
 def tally(core, name: str) -> tuple[pd.DataFrame, str]:
     """Yes-rates with 95% intervals for every question ("u" left out), and for blind questions that have a model
-    counterpart, how often your blind answer agrees with the model (plus its hits and false alarms).
+    counterpart, how often the reviewer's blind answer agrees with the model (plus its hits and false alarms).
     Writes summary.md and results.csv in the set's folder and returns (table, markdown)."""
     C = cases(core, name).set_index("case_id")
     A = answers(core, name)
@@ -482,10 +482,10 @@ def tally(core, name: str) -> tuple[pd.DataFrame, str]:
         if q.get("compare") in COMPARE and len(s):
             lab, f = COMPARE[q["compare"]]
             model = f(C.loc[s.index]).astype(bool)
-            you = s == "y"
-            ag = wilson(int((model == you).sum()), len(s))
-            hit = wilson(int((model & you).sum()), int(you.sum()))      # of the ones you saw, the model caught
-            fa = wilson(int((model & ~you).sum()), int(model.sum()))    # of the ones the model credits, you didn't see
+            saw = s == "y"
+            ag = wilson(int((model == saw).sum()), len(s))
+            hit = wilson(int((model & saw).sum()), int(saw.sum()))      # of the ones the reviewer saw, the model caught
+            fa = wilson(int((model & ~saw).sum()), int(model.sum()))    # of the ones the model credits, the reviewer didn't see
             row.update(agreement=ag[0], agree_low=ag[1], agree_high=ag[2], model_catches=hit[0],
                        model_false_alarms=fa[0], compared_with=lab)
         rows.append(row)
@@ -501,7 +501,7 @@ def tally(core, name: str) -> tuple[pd.DataFrame, str]:
     comp = T[T.get("agreement", pd.Series(dtype=float)).notna()] if "agreement" in T else T.iloc[0:0]
     if len(comp):
         md += ["", "## Blind answers against the model", "",
-               "| question | agreement | 95% interval | model catches what you saw | model credits what you didn't |",
+               "| question | agreement | 95% interval | model catches what the reviewer saw | model credits what the reviewer didn't |",
                "|---|---|---|---|---|"]
         for r in comp.itertuples():
             md.append(f"| {r.question} | {pct(r.agreement)} | {pct(r.agree_low)}–{pct(r.agree_high)} | "
