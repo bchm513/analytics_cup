@@ -138,8 +138,10 @@ def verify_mask(key):
     if key == "review":
         return col("review_case_id").notna()
     if key == "review_bad":
-        return (_no(col("review_movement_real")) | _no(col("review_dragged_correct"))
-                | _no(col("review_beneficiary_correct")) | _yes(col("review_missed_defender")))
+        # any "no" on the checks of the model (current checklist and the older one), or a defender it missed
+        return (_no(col("review_run_real")) | _no(col("review_pull_real")) | _no(col("review_movement_real"))
+                | _no(col("review_dragged_correct")) | _no(col("review_beneficiary_correct"))
+                | _yes(col("review_missed_defender")))
     return pd.Series(True, index=V.index)
 
 
@@ -150,8 +152,8 @@ VERIFY_OPTS = [("sk", "Matched to a SkillCorner run", False),
                ("hit", "Next pass reached the predicted runner", True),
                ("miss", "Next pass went to someone else", True),
                ("option", "Predicted runner was a SkillCorner passing option", True),
-               ("review", "In the blind review", True),
-               ("review_bad", "Blind review disagreed with the model", True)]
+               ("review", "In a review set", True),
+               ("review_bad", "Review disagreed with the model", True)]
 QUICK = bool(getattr(core, "QUICK", False))
 
 
@@ -310,11 +312,12 @@ def verify_lines(run):
         out.append(f"No pass within {3:g} s of the movement ending")
     if pd.notna(v.get("review_case_id", np.nan)):
         bits = [f"{lab} {str(v.get(c)).strip()[:1] or '?'}" for c, lab in
-                (("review_movement_real", "movement real"), ("review_dragged_correct", "pulled defenders"),
-                 ("review_missed_defender", "missed a defender"), ("review_beneficiary_correct", "runner into space"))
+                (("review_run_real", "real run"), ("review_movement_real", "real run"),
+                 ("review_pull_real", "really pulled"), ("review_dragged_correct", "right attacker"),
+                 ("review_missed_defender", "missed a defender"), ("review_beneficiary_correct", "suggestion sensible"))
                 if pd.notna(v.get(c, np.nan))]
         note = v.get("review_notes", np.nan)
-        out.append(f"Blind review {v.review_case_id}: " + (", ".join(bits) if bits else "not answered yet")
+        out.append(f"Review {v.review_case_id}: " + (", ".join(bits) if bits else "not answered yet")
                    + (f" — {note}" if isinstance(note, str) and note.strip() else ""))
     return out
 
@@ -1019,7 +1022,8 @@ app = Dash(__name__, title="Space Creation Explorer", assets_folder=str(APP_DIR 
 # the space he leaves opens up. It fades out once the first plays are listed (assets/splash.js).
 app.index_string = """<!DOCTYPE html>
 <html>
-<head>{%metas%}<title>{%title%}</title>{%favicon%}{%css%}</head>
+<head>{%metas%}<title>{%title%}</title>
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="alternate icon" href="/assets/favicon.ico">{%css%}</head>
 <body>
 <div id="splash" role="status" aria-live="polite">
   <div class="splash-card">
@@ -1089,9 +1093,12 @@ space can beat a slightly closer one. Each pocket's contours take the color and 
 clear of every defender all the way), the star moves ahead of him toward goal (up to 15 m) for him to run onto, and his
 details say so. *Gets there before every defender* is a separate number: the runner's own race to the spot."""),
     ("Limitations", """Possession comes from SkillCorner's tags; when a defender is closest to the ball a note appears
-and suggestions may be off. Offside is judged from positions at that frame. Team-play totals add each mover's space, so
-two movers pulling the same defender count it twice. Very occasionally a player isn't tracked correctly (a "ghost"
-passer, for example); when the broadcast camera cuts to a close-up, off-screen players can jump."""),
+and suggestions may be off. Offside is judged from positions at that frame. When several attackers move together, a pull can be credited to the
+wrong one, and a pull stays credited after the defender switches to another man. A defender following his man
+goal-side can count as pulled even when he is where he should be. Kickoffs are not treated as set pieces. Team-play
+totals (full run only) add each mover's space, so two movers pulling the same defender count it twice. Very
+occasionally a player isn't tracked correctly (a "ghost" passer, for example); when the broadcast camera cuts to a
+close-up, off-screen players can jump. The final review's findings are in `docs/FINAL_REVIEW.md`."""),
     ("Movers", """Players whose movement stands out from their team's shift (black ring). A team play groups one
 team's movers in the same moment."""),
     ("Pass-success model", """How likely a pass played into the spot is to reach the receiver: fitted to SkillCorner's
@@ -1115,7 +1122,8 @@ side."""),
 spot, in response to a movement that stands out from his team's own shift (and gets ahead of it, so running with the
 play doesn't count). Keepers never count, and there is no space behind the keeper. The line goes to whoever best
 explains his movement (moving the same way, staying close): a mover, or the player on the ball when he was drawn to
-press it. No line when he simply didn't track back or when no mover nearby explains it."""),
+press it. The line shows only while he is being pulled and goes when the pull stops. No line when he simply didn't track
+back or when no mover nearby explains it."""),
     ("Reading a suggestion", """Hover over a star or the space to see the pass in two lines: how often similar passes
 reach the runner, and how often similar passes are attempted. Clicking the space selects the best projected runner;
 clicking a star, a player or a name in *Where teammates should go at this moment* selects that runner: his arrow
@@ -1130,7 +1138,8 @@ a runner who is farther away has less of it. Fitted from 300 real passes into op
 the team kept the ball 38.0% of the time, with more about 74.1%; under 4 m² counts as little free room. When the space around the spot is free of defenders now but they would get there before the runner, it says
 *long run onto it* instead. Either way the space is drawn with very thin dashed lines."""),
     ("Set pieces", """Corners, free kicks and goal kicks (not throw-ins) are left out from the moment the ball goes dead
-until three real touches after the kick; players the ball only flies over don't count as touches. Long keeper kicks
+until the third real touch (the restart and two more), and for at most 20 s; players the ball only flies over don't
+count as touches. Long keeper kicks
 from open play (35 m or more after a catch or pickup) are left out the same way. The play that follows still counts."""),
     ("Space created", """Pitch control (Fernández & Bornn) with the pulled defenders where they actually are, minus the
 same with them where they would have been. Each spot is weighted by how valuable it is (a surface fitted to

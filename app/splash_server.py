@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Space Creation Explorer</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='#eef3ec'/%3E%3Cellipse cx='24' cy='38' rx='18' ry='14' fill='#1f7a6a' fill-opacity='.25'/%3E%3Cellipse cx='24' cy='38' rx='10' ry='7.5' fill='none' stroke='#1f7a6a' stroke-width='2.5'/%3E%3Ccircle cx='24' cy='38' r='5' fill='none' stroke='#2b6a94' stroke-width='3'/%3E%3Cpath d='M28 35 L43 25' stroke='#2b6a94' stroke-width='2.5' stroke-dasharray='4 3'/%3E%3Ccircle cx='45' cy='23' r='6' fill='#2b6a94'/%3E%3Cpath d='M40 56 Q50 44 52 18' fill='none' stroke='#c8394e' stroke-width='3.5'/%3E%3Ccircle cx='53' cy='12' r='6' fill='#c8394e'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500&family=Barlow+Semi+Condensed:wght@700&display=swap" rel="stylesheet">
 <style>
