@@ -1,33 +1,33 @@
 # Pulled Out of Position: how off-ball movement creates space
 
-**Analytics Cup 2.0**
+**Analytics Cup 2.0** · Ben Harris-Myers, Trojans Sports Research Lab (TSRL), USC
 
 When a defender leaves the spot he would otherwise hold, space opens in the area he left behind. Much of the time, this is a reaction to an offensive player's movement. This project measures the movement of attacking players, gauges how those motions pull defenders from where they would have been, how valuable the space is that opens, and which teammates could take advantage of it. An interactive dashboard captures these motions frame by frame.
 
 ## Why
 
-In 2018, Fernández & Bornn defined space generation, opening space for teammates by drawing defenders out of position, but measured it without asking where those defenders would otherwise have been. This project adds that counterfactual: it estimates where each defender would have been, calculates the difference in expected vs actual position, and weights the difference by danger using a value surface fitted to SkillCorner's xThreat. Models of where players should be have mostly graded defenders; here they credit the attacker who pulled one away and point to the teammate who can use the space, a contribution event data and run labels never see. This gives coaching staffs and scouts a view of how players move without the ball: who pulls defenders out of position, where they open space, and what tendencies can be taken advantage of.
+In 2018, Fernández & Bornn defined space generation, opening space for teammates by drawing defenders out of position, but measured it without asking where those defenders would otherwise have been. This project adds that counterfactual: it estimates where each defender would have been, calculates the difference in expected vs actual position, and weights the difference by danger using a value surface fitted to SkillCorner's xThreat. Models of where players should be have mostly graded defenders; here they credit the attacker who pulled one away and point to the teammate who can use the space, a contribution event data and run labels never see. This gives coaching staffs and scouts a view of how players move without the ball: who pulls defenders out of position, where they open space, and what tendencies can be taken advantage of. The map below is one such deep dive: where individual players open space.
 
 <img src="docs/img/space_map_players.png" alt="Where A-League players pull defenses open" width="700">
 
 ## From Expected Position to Usable Space
 
-1. **Where defenders would have been.** To begin, a kernel regression learns the usual position of every defender relative to
-his team's block, weighted by how close the ball was to where it is now, for each role and phase of play. These positions are learned with a leave-one-out approach, meaning each match is scored by a model trained on the other 19.
-2. **Which movements pull them.** A movement counts only if it stands out from its own team's shift. A defender is considered pulled only if he moves further and further from where he would have been while nobody covers his *spot*, the expected position he has left. To be clear, compared to a *run*, which is a SkillCorner label for a specific kind of off-ball action, this project detects *movements*, any player motion that stands out from his team's shift. A movement matches a run when both belong to the same player and their frame windows overlap by at least 30% of their combined length.
-3. **How much space it opens.** A pitch control model, based on Fernández & Bornn's *Wide Open Spaces* work, is run twice. The first run captures defenders where they are and the second captures them where they would have been. The difference between the two pitch control results is the space created, weighted by a value surface fitted to SkillCorner's xThreat, so space near goal counts for far more than space in midfield. On the dashboard it is drawn as contour lines, with rings that mass together where more space has opened.
-4. **Who can use it.** For each attacking teammate, every location on the pitch is scored by the space opened there, its xThreat, how open it is, and the offensive player's chance of getting there first. Together these form the usable space contour, where a star marks the best location for the teammate who gains the most, shown in the attacking team's color when a pass there is open and fading to gray as it becomes contested. How open a pass is comes from a pass-success model trained on SkillCorner's completion estimates for every passing option, using only what the tracking shows (pass length, defenders near the pass's path and the spot, both players' turns), then calibrated to real outcomes. The star sits where space and an easy pass meet, and when the runner has a clear run of at least 10 m toward goal, it moves ahead of him so he can run onto the ball.
-
-<img src="docs/img/validation.png" alt="(a) Defenders' distance from their expected spot in normal play vs credited pulled defenders; (b) blind review rates on 264 random movements" width="800">
+1. **Where defenders would have been.** A kernel regression learns the usual position of every defender relative to
+his team's block, weighted by how close the ball was to where it is now, for each role and phase of play. Each match is scored by a model trained on the other 19.
+2. **Which movements pull them.** A defender is considered pulled only if he moves further and further from where he would have been while nobody covers his *spot*, the expected position he has left. Unlike SkillCorner's *runs*, a labelled kind of off-ball action, *movements* are any motion that stands out from the team's shift. A movement matches a run when both belong to the same player and their frame windows overlap by at least 30% of their combined length.
+3. **How much space it opens.** A pitch control model, based on Fernández & Bornn's *Wide Open Spaces* work, is run twice. The first run captures defenders where they are and the second captures them where they would have been. The difference between the two pitch control results is the space created, weighted by a value surface fitted to SkillCorner's xThreat, so space near goal counts for far more than space in midfield.
+4. **Who can use it.** For each attacking teammate, every location on the pitch is scored by the space opened there, its xThreat, how open it is, and the offensive player's chance of getting there first. A star marks the best spot for the teammate who gains most, in the team's color when a pass there is open and gray when contested. How open a pass is comes from a pass-success model trained on SkillCorner's completion estimates for every passing option, using only tracking, then calibrated to real outcomes. When the runner has a clear run of at least 10 m toward goal, the star moves ahead of him so he can run onto the ball.
 
 ## Results
 
 - **Few false alarms.** Players standing still are never credited with space; random moments are credited with a pull 2% of the time, against 24% for real standout movements.
-- **Better expected positions.** Defenders sit a median 6.6 m from their expected spot, closer than simpler models.
+- **Better expected positions.** Defenders sit a median 6.6 m from their expected spot, against 7.1 m for a team-block baseline and 23.3 m for role averages.
 - **Agrees with SkillCorner.** SkillCorner's off-ball runs create space 2.5× as often as ordinary movement, and the pass model nearly matches SkillCorner's own estimate on unseen matches (AUC 0.87 against 0.90).
-- **By eye.** In 310 graded movements, credited pulls were real 79% of the time and by the right attacker 80%; the suggested teammate was sensible 99% of the time.
+- **By eye.** In 310 graded movements, credited pulls were real 79% of the time and by the right attacker 80%; the suggested teammate was sensible 99% of the time. On the same test, simpler detectors are right 34% and 23% of the time, against 81% (figure).
 
 The by-eye figures come from 310 movements graded in the dashboard, about 10% of the movements eligible for review; see [docs/FINAL_REVIEW.md](docs/FINAL_REVIEW.md). Full results: [docs/RESULTS.md](docs/RESULTS.md).
+
+<img src="docs/img/validation_compare.png" alt="Blind review of 264 random movements: this model against two simpler pull detectors" width="700">
 
 ## Open-source potential
 
@@ -40,7 +40,7 @@ model and the space-created measure into a reusable Python module is the natural
 Python 3.11–3.13 and git with [Git LFS](https://git-lfs.com), in a fresh virtual environment:
 
 ```
-git clone <this repository> analytics-cup-football
+git clone https://github.com/bchm513/analytics_cup analytics-cup-football
 cd analytics-cup-football
 python -m venv .venv
 .venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
@@ -62,12 +62,11 @@ python scripts/get_data.py --pose
 python scripts/run_all.py
 ```
 
-`docs/DEVELOPER_GUIDE.md` covers every section, setting and option; `docs/METHODS.md` gives the model as equations.
+`docs/DEVELOPER_GUIDE.md` covers every section, setting and option; `docs/METHODS.md` gives the model as equations; `docs/MODELS.md` lists every model used.
 
 ## Data and license
 
-Only the SkillCorner dataset provided for the Analytics Cup is used (tracking, Dynamic Events, phases of play, body
-pose); it is downloaded by the script and not included here. `quick_results/` and `models/` hold the quick view's saved
+Only the SkillCorner dataset provided for the Analytics Cup is used; it is downloaded by the script and not included here. `quick_results/` and `models/` hold the quick view's saved
 results, with no tracking. Code under the MIT license (`LICENSE.md`).
 
 References: Fernández & Bornn (2018), *Wide Open Spaces*; Mendes-Neves et al. (2025), *A Neighbor-based Approach to

@@ -1557,3 +1557,42 @@ cached validation pass (`data/outputs/validation_pass_v_final.pkl`, made by `02_
 the baselines refitted as in Section 2.8; (b) the final blind review's rates over its 264 random draws with 95% Wilson
 intervals, from the counts in `docs/FINAL_REVIEW.md`. It prints every number drawn and a caption. Pass `--cache` for
 another version's cache.
+
+**Simpler pull detectors on the final review (2026-12-17).** `scripts/compare_detectors.py` (first named `naive_comparison.py`) scores three pull detectors
+on the final review's 264 random draws, each movement labelled by the reviewer (credited: `pull_real` or
+`missed_defender` yes; uncredited: `missed_defender` yes). Detectors: the model as reviewed; `core.score_run` with
+each defender's expected spot replaced by his role's average spot (fitted leaving the match out, from the cached
+validation pass); and a rule with no expected spots (the runner is the defender's nearest attacker for at least 40%
+of the window and the defender moves at least 3 m in the runner's direction; both values fixed before the run). The
+team-block spot is scored too and printed only. Rates (says pulled and right, finds the real pulls, says nobody and
+right) are weighted by pool size over cases drawn for credited and uncredited movements, with 95% bootstrap intervals
+within each group, and repeated without the ambiguous credited cases (rejected, several marked defenders). It checks
+that the rescored model matches the reviewed calls. Writes `data/outputs/detector_comparison_cases.csv`,
+`data/outputs/detector_comparison.csv` and `docs/img/validation_compare.png`. `docs/img/README.md` lists both
+validation figures; `dashboard.gif` is no longer in the README.
+Results (v_final; all 264 cases, weighted; 95% intervals): says pulled and right — model 80.7% (73.6–87.1), role-average
+spot 34.5% (25.4–44.7), team-block spot 64.4% (52.3–79.1), follow rule 23.1% (17.8–29.7); finds the real pulls —
+62.1% (50.5–77.6), 55.1%, 62.5%, 71.2% (59.0–84.0); says nobody and right — 91.1%, 87.0%, 90.8%, 85.3%; share of
+movements flagged — 15.2%, 31.7%, 19.2%, 61.2%. The rescored model matched every reviewed call. Without the 7
+ambiguous cases the model's first rate is 85.0%; the others barely move. Off-ball runs carry the gap (says pulled and
+right: model 63 of 85, role-average 36 of 72, follow 60 of 141); on carries all three are right on most calls. The
+movement-level rate (81%) differs from FINAL_REVIEW.md's 78.6%, which asks whether every marked defender was pulled.
+The figure's legend gives each detector's flag rate.
+The figure shades the "finds the pulls" row and notes the trade-off on the chart itself (the model's and the follow
+rule's flag rates and the follow rule's first rate, filled in from the run), so the README text needs no extra words.
+
+**README figure swap (2026-12-17).** `docs/img/validation_compare.png` replaces `dashboard.gif` and sits under the
+Results bullets. The "Better expected positions" bullet now gives the baselines (7.1 m team-block, 23.3 m role
+averages), and "By eye" gives the detector comparison (81% against 34% and 23%). The method steps were tightened to
+pay for it: 986 words counting everything, 945 without code blocks.
+
+**Feedback round (2026-12-17).** Wording: "naive" is gone from the repo (it reads as naive Bayes); the comparison
+script is now `scripts/compare_detectors.py` (first named `naive_comparison.py`; delete the old file), its rule is the
+"simple rule", and its outputs are `data/outputs/detector_comparison*.csv`. The `naive_change` column in the results
+is an internal name from `notebooks/01_pipeline.ipynb` and is left as it is so saved results still load. New
+`docs/MODELS.md` lists every model in plain language (kind, what it is fitted on, how it is checked), linked from the
+README. New `scripts/cv_by_match.py` shows the expected spot's leave-one-match-out folds one by one (median error per
+held-out match for the model and both baselines; writes `docs/img/cv_by_match.png` and `data/outputs/cv_by_match.csv`).
+README: author line with the Trojans Sports Research Lab (TSRL), USC; the clone command uses the public repository;
+one sentence on the player map as a deep dive into individual players; the pass-model inputs and the dataset's parts
+left to `docs/MODELS.md` and the data section (989 words counting everything, 949 without code blocks).
