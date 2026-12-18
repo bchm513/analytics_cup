@@ -651,7 +651,7 @@ matches; it looked far worse on the two test matches, whose tracking is only a s
     chance or less.
   - The spot: among the `PASS_CANDIDATES` best cells in a teammate's area, the one with the most space × chance of
     success (`W_PASS`), for the `PASS_AWARE_TOP` teammates with the most to gain; teammates are ranked the same way.
-    This is what R17 asked for: the passer's view, not only the runner's.
+    This follows review case R17: the passer's view, not only the runner's.
 - On the test matches, 71% of suggestions came out contested at 75%, so the threshold is 70%.
 
 **Lead passes.** When the top runner has a free run toward goal from his spot of at least `LEAD_MIN_CLEAR_M` (10 m),
@@ -847,7 +847,7 @@ project in neutral terms.
 METHODS §5 now say the net is negative **by xThreat value**: the ground covered is worth more xThreat than the ground
 opened, even when the pull opened more square meters.
 
-**Gross and net space; new "This play" panel (2026-12-15).** Requested: the actual (signed) value instead of
+**Gross and net space; new "This play" panel (2026-12-15).** Changes: the actual (signed) value instead of
 max(net, 0), a column for both gross and net, the opened/covered split in the panel, and a cleaner right column.
 - `score_run` (core.py and 01_pipeline.ipynb) now also returns `created_gross` (space the pull opened, positive part of
   the counterfactual difference) and `created_lost` (ground the pulled defenders now cover); gross − lost = `created`.
@@ -1031,8 +1031,7 @@ between the runner and whoever has the ball, so once blue 23 had the ball and re
 blue 23. R29 noted as a great example.
 
 **"Missed defender" stays on every case (2026-12-10).** With one pulled defender per case the question
-matters little on credited cases, and decided to leave the checklist as it is (a change limiting it to uncredited
-cases was made and withdrawn the same day; update-missed-q.zip should not be used).
+matters little on credited cases, so the checklist is left as it is.
 
 **No single-frame windows (2026-12-10).** After sets 13 and 16 (start, peak, pass and prime on the same frame):
 `loader.add_live_window` puts `live_s` on every movement at load (seconds from its start to his team's next pass;
@@ -1072,7 +1071,7 @@ movement list (`plays_for`; the SkillCorner verify filters still show everything
 earning credit, and `abnormal` is saved for every movement, so no rescore. Test matches: 11% of movements (216 of
 2,544, before the set-piece and unsettled filters).
 
-**Minimum pull and run test: the check (2026-12-09).** Requested: a minimum distance pulled; the reviews also show false-positive
+**Minimum pull and run test: the check (2026-12-09).** Question: would a minimum distance pulled help? The reviews also show false-positive
 runs that only follow the play. `check_pull_and_run.py` (nothing changes) measures, at the end of each movement as
 score_run does: for every credited pull, `off_spot_m` (distance from his expected spot, start offset carried; scoring
 needs `DRAG_MIN_DEV` 1.5 m), `growth_m` (further from his spot than at the start; `DEV_GROWTH_MIN` 1 m) and
@@ -1116,7 +1115,7 @@ defender too; each for all cases and for random draws only. With uncredited move
 questions or blind button, the play still opens with the model hidden; one *Model right* button; new questions pick
 which cases they apply to.
 
-Set 14 (checklist 1, the last one; after-reveal answers only, as requested): 21 credited, 9 not. Credited: marked
+Set 14 (checklist 1, the last one; after-reveal answers only): 21 credited, 9 not. Credited: marked
 defender pulled by this movement 16 of 20 decided (R04, R05, R06, R19 by another attacker; all four random draws:
 4 of 12 random credited cases), contours, suggestion and contested call 21 of 21, no missed defender. Not credited:
 1 of 9 pulled a defender the model missed (R02, red 23). R19's line moving to red 28 later: an individual play's line
@@ -1533,5 +1532,28 @@ in the other matches where a defender of the same team, role and phase stood wit
 fitted, leave-one-out, offsets from the block centre placed on today's block, shaded by the Gaussian ball-distance
 weight), the model's expected spot, his real position, the attacker and the ball. With too little data for his own
 team it uses every team's defenders in that role, as the model's fallback chain does, and says so on the figure.
-Writes `docs/img/expected_spot_<player>_<clock>.png` (1920x1080) for the video's expected-spot slide. Tested on the
+Writes `docs/img/expected_spot_<player>_<clock>.png` (the attacking half only, 940x1055; the caption is printed
+for the slide's footnote) for the video's expected-spot slide. Tested on the
 two-match test data.
+
+**Wording pass (2026-12-17).** Process wording replaced with neutral descriptions: five entries in this guide
+("Requested:", "as requested", a withdrawn-zip note) and the reviewer-facing text in `review.py`,
+`check_pull_and_run.py`, `check_other_pulls.py` and `tidy_in_place.py` ("your answers" → "the reviewer's
+answers"). The blind-review summary's agreement table now reads "model catches what the reviewer saw | model
+credits what the reviewer didn't"; summaries already saved keep their old header until "Update results" is
+pressed again. No change to any calculation.
+
+**Tab icon (2026-12-17).** The dashboard and its loading page now show their own browser-tab icon instead of
+Dash's default: a small version of the video's "what I set out to answer" diagram (an attacker's run in red, the
+pulled defender in blue joined by a dashed line to his expected spot, and the opened space in green).
+`app/assets/favicon.svg` (used by current browsers) and `app/assets/favicon.ico` (16–64 px, fallback); the
+dashboard's `index_string` links both in place of `{%favicon%}`, and `app/splash_server.py` carries the SVG inline
+since it serves only its one page. Browsers cache tab icons: a hard refresh (Ctrl+F5) may be needed to see it.
+
+**README validation figure (2026-12-17).** `scripts/readme_validation_figure.py` writes `docs/img/validation.png`, a
+two-panel figure for the README in place of the dashboard GIF: (a) distance from the expected spot for defenders in
+normal play against credited pulled defenders, with the team-block and role-average baselines' medians, read from the
+cached validation pass (`data/outputs/validation_pass_v_final.pkl`, made by `02_validation.ipynb` Section 2.2) with
+the baselines refitted as in Section 2.8; (b) the final blind review's rates over its 264 random draws with 95% Wilson
+intervals, from the counts in `docs/FINAL_REVIEW.md`. It prints every number drawn and a caption. Pass `--cache` for
+another version's cache.
