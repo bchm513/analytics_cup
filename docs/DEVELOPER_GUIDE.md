@@ -1596,3 +1596,10 @@ held-out match for the model and both baselines; writes `docs/img/cv_by_match.pn
 README: author line with the Trojans Sports Research Lab (TSRL), USC; the clone command uses the public repository;
 one sentence on the player map as a deep dive into individual players; the pass-model inputs and the dataset's parts
 left to `docs/MODELS.md` and the data section (989 words counting everything, 949 without code blocks).
+
+**Repository check (2026-12-18).** Checked from a fresh clone: README 988 words with two figures, every link and path
+in it resolves; all Python compiles; notebooks are valid; the tests pass (3 passed, 1 skipped) in a clean environment
+with `requirements-quick.txt` (Python 3.13), and every saved file in `quick_results/` and `models/` loads with the
+pinned packages. Ten one-off scripts that moved to `scripts/dev/` also still sit at the top of `scripts/` as older copies (`check_other_pulls`, `check_pass_lane`, `check_pull_and_run`, `check_short_small`, `compare_versions`, `count_examples`, `count_keeper_kicks`, `feature_importance`, `show_aerial`, `tidy_in_place`); they are kept, nothing else refers to them, and `scripts/dev/` holds the current versions. `docs/img/README.md` now names the two
+README figures (`space_map_players.png`, `validation_compare.png`) and lists `cv_by_match.png` and the video's
+expected-spot picture.
